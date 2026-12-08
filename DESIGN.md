@@ -14,10 +14,27 @@ See [GLOSSARY.md](./GLOSSARY.md) for canonical domain terminology and [`docs/adr
 ## Stack & Runtime
 
 - **Language & Framework**: Java 25, Spring Boot
-- **Build Tool**: Maven (with Maven Wrapper `./mvnw`)
+- **Build Tool**: Maven (with Maven Wrapper `./mvnw` inside `url-shortener/`)
 - **Data Access & Migrations**: Spring JDBC (`JdbcClient` / `JdbcTemplate`) + Flyway
 - **API Documentation**: OpenAPI / Swagger UI (HTTP API only in v1)
 - **Local Infrastructure (Docker Compose)**: PostgreSQL, Redis, Apache Kafka (single-node KRaft), and k6 (load testing)
+
+---
+
+## Repository Layout
+
+This repository uses a monorepo layout so a future web frontend can live alongside the backend:
+
+```text
+/
+├── DESIGN.md              # Architecture & staged roadmap
+├── GLOSSARY.md            # Canonical domain vocabulary
+├── docs/adr/              # Architecture Decision Records
+├── compose.yaml           # Shared local infrastructure (Postgres, Redis, Kafka, k6)
+└── url-shortener/         # Java 25 / Spring Boot backend (Maven project)
+```
+
+*(A future frontend application will be added as a sibling directory at the repository root.)*
 
 ---
 

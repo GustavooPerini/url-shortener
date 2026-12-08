@@ -1,3 +1,7 @@
+## Repository layout
+
+Monorepo: the Java/Spring Boot backend intentionally lives in `url-shortener/` to leave room for a sibling frontend folder later. Shared docs (`DESIGN.md`, `GLOSSARY.md`, `docs/adr/`) and local Docker Compose live at the repo root.
+
 ## Agent skills
 
 ### Issue tracker

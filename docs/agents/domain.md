@@ -20,7 +20,7 @@ Single-context repo (most repos):
 ├── docs/adr/
 │   ├── 0001-event-sourced-orders.md
 │   └── 0002-postgres-for-write-model.md
-└── src/
+└── url-shortener/         ← Spring Boot backend (sibling apps live at root)
 ```
 
 Multi-context repo (presence of `GLOSSARY-MAP.md` at the root):
