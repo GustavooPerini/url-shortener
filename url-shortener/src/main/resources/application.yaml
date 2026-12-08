@@ -1,0 +1,14 @@
+spring:
+  application:
+    name: url-shortener
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/url_shortener}
+    username: ${SPRING_DATASOURCE_USERNAME:url_shortener}
+    password: ${SPRING_DATASOURCE_PASSWORD:url_shortener}
+  mvc:
+    problemdetails:
+      enabled: true
+
+app:
+  shortener:
+    base-url: ${APP_SHORTENER_BASE_URL:http://localhost:8080}

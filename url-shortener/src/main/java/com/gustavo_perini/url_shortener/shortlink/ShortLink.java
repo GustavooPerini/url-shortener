@@ -1,0 +1,12 @@
+package com.gustavo_perini.url_shortener.shortlink;
+
+import java.time.Instant;
+
+public record ShortLink(
+		long id,
+		String shortCode,
+		String destinationUrl,
+		boolean customAlias,
+		Instant createdAt,
+		Instant expiresAt) {
+}

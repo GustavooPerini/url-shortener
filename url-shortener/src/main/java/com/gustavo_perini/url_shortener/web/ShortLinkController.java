@@ -1,0 +1,80 @@
+package com.gustavo_perini.url_shortener.web;
+
+import com.gustavo_perini.url_shortener.config.ShortenerProperties;
+import com.gustavo_perini.url_shortener.shortlink.ShortLink;
+import com.gustavo_perini.url_shortener.shortlink.ShortLinkService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import java.time.Instant;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/v1/links")
+@Tag(name = "Short Links", description = "Create and manage Short Links")
+public class ShortLinkController {
+
+	private final ShortLinkService shortLinkService;
+
+	private final ShortenerProperties shortenerProperties;
+
+	public ShortLinkController(ShortLinkService shortLinkService, ShortenerProperties shortenerProperties) {
+		this.shortLinkService = shortLinkService;
+		this.shortenerProperties = shortenerProperties;
+	}
+
+	@PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+	@Operation(
+			summary = "Create a Short Link",
+			description = "Creates a new distinct Short Link with an obfuscated 7-character Base62 Short Code for the given Destination URL.")
+	@ApiResponses({
+			@ApiResponse(
+					responseCode = "201",
+					description = "Short Link created",
+					content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+							schema = @Schema(implementation = CreateShortLinkResponse.class))),
+			@ApiResponse(
+					responseCode = "400",
+					description = "Invalid Destination URL",
+					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+							schema = @Schema(implementation = ProblemDetail.class)))
+	})
+	public ResponseEntity<CreateShortLinkResponse> create(@RequestBody CreateShortLinkRequest request) {
+		ShortLink shortLink = shortLinkService.create(request.destinationUrl());
+		CreateShortLinkResponse response = new CreateShortLinkResponse(
+				shortLink.shortCode(),
+				shortenerProperties.shortUrlFor(shortLink.shortCode()),
+				shortLink.destinationUrl(),
+				shortLink.createdAt());
+		return ResponseEntity.status(HttpStatus.CREATED).body(response);
+	}
+
+	public record CreateShortLinkRequest(
+			@Schema(description = "Target http or https URL to shorten (max 2048 characters)",
+					example = "https://example.com/articles/url-shortener",
+					requiredMode = Schema.RequiredMode.REQUIRED)
+			String destinationUrl) {
+	}
+
+	public record CreateShortLinkResponse(
+			@Schema(description = "Generated 7-character Base62 Short Code", example = "vINN7By")
+			String shortCode,
+			@Schema(description = "Full redirectable URL for the Short Link", example = "http://localhost:8080/vINN7By")
+			String shortUrl,
+			@Schema(description = "Target Destination URL", example = "https://example.com/articles/url-shortener")
+			String destinationUrl,
+			@Schema(description = "UTC timestamp when the Short Link was created")
+			Instant createdAt) {
+	}
+
+}
