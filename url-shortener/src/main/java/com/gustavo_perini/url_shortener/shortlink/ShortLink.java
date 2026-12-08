@@ -6,7 +6,5 @@ public record ShortLink(
 		long id,
 		String shortCode,
 		String destinationUrl,
-		boolean customAlias,
-		Instant createdAt,
-		Instant expiresAt) {
+		Instant createdAt) {
 }

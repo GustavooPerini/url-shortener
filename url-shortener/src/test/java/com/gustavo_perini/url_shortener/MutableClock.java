@@ -1,7 +1,6 @@
 package com.gustavo_perini.url_shortener;
 
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -14,20 +13,16 @@ public class MutableClock extends Clock {
 	private final ZoneId zone;
 
 	public MutableClock(Instant initialInstant) {
-		this(initialInstant, ZoneOffset.UTC);
+		this(new AtomicReference<>(initialInstant), ZoneOffset.UTC);
 	}
 
-	private MutableClock(Instant initialInstant, ZoneId zone) {
-		this.currentInstant = new AtomicReference<>(initialInstant);
+	private MutableClock(AtomicReference<Instant> currentInstant, ZoneId zone) {
+		this.currentInstant = currentInstant;
 		this.zone = zone;
 	}
 
 	public void setInstant(Instant instant) {
 		this.currentInstant.set(instant);
-	}
-
-	public void advanceBy(Duration duration) {
-		this.currentInstant.updateAndGet(current -> current.plus(duration));
 	}
 
 	@Override
@@ -37,7 +32,7 @@ public class MutableClock extends Clock {
 
 	@Override
 	public Clock withZone(ZoneId zone) {
-		return new MutableClock(this.currentInstant.get(), zone);
+		return new MutableClock(this.currentInstant, zone);
 	}
 
 	@Override

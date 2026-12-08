@@ -50,17 +50,8 @@ class ShortLinkHttpIntegrationTest {
 		Instant fixedTime = Instant.parse("2026-06-01T12:00:00Z");
 		clock.setInstant(fixedTime);
 
-		Map<?, ?> body = restClient.post()
-				.uri("/api/v1/links")
-				.contentType(MediaType.APPLICATION_JSON)
-				.body(Map.of("destinationUrl", "https://example.com/articles/url-shortener?ref=test"))
-				.exchange()
-				.expectStatus().isCreated()
-				.expectBody(Map.class)
-				.returnResult()
-				.getResponseBody();
+		Map<?, ?> body = createShortLink("https://example.com/articles/url-shortener?ref=test");
 
-		assertThat(body).isNotNull();
 		String shortCode = (String) body.get("shortCode");
 		assertThat(shortCode).matches("^[a-zA-Z0-9]{7}$");
 		assertThat(body.get("shortUrl")).isEqualTo("https://sho.rt/" + shortCode);
@@ -72,28 +63,9 @@ class ShortLinkHttpIntegrationTest {
 	void submittingSameDestinationUrlTwiceCreatesTwoDistinctShortLinks() {
 		String destinationUrl = "https://example.com/same-destination";
 
-		Map<?, ?> first = restClient.post()
-				.uri("/api/v1/links")
-				.contentType(MediaType.APPLICATION_JSON)
-				.body(Map.of("destinationUrl", destinationUrl))
-				.exchange()
-				.expectStatus().isCreated()
-				.expectBody(Map.class)
-				.returnResult()
-				.getResponseBody();
+		Map<?, ?> first = createShortLink(destinationUrl);
+		Map<?, ?> second = createShortLink(destinationUrl);
 
-		Map<?, ?> second = restClient.post()
-				.uri("/api/v1/links")
-				.contentType(MediaType.APPLICATION_JSON)
-				.body(Map.of("destinationUrl", destinationUrl))
-				.exchange()
-				.expectStatus().isCreated()
-				.expectBody(Map.class)
-				.returnResult()
-				.getResponseBody();
-
-		assertThat(first).isNotNull();
-		assertThat(second).isNotNull();
 		assertThat(first.get("shortCode")).isNotEqualTo(second.get("shortCode"));
 		assertThat(first.get("destinationUrl")).isEqualTo(destinationUrl);
 		assertThat(second.get("destinationUrl")).isEqualTo(destinationUrl);
@@ -105,17 +77,8 @@ class ShortLinkHttpIntegrationTest {
 		String maxLengthUrl = prefix + "a".repeat(2048 - prefix.length());
 		assertThat(maxLengthUrl).hasSize(2048);
 
-		Map<?, ?> body = restClient.post()
-				.uri("/api/v1/links")
-				.contentType(MediaType.APPLICATION_JSON)
-				.body(Map.of("destinationUrl", maxLengthUrl))
-				.exchange()
-				.expectStatus().isCreated()
-				.expectBody(Map.class)
-				.returnResult()
-				.getResponseBody();
+		Map<?, ?> body = createShortLink(maxLengthUrl);
 
-		assertThat(body).isNotNull();
 		assertThat(body.get("destinationUrl")).isEqualTo(maxLengthUrl);
 	}
 
@@ -129,27 +92,20 @@ class ShortLinkHttpIntegrationTest {
 			"https://",
 			"http://:8080/no-host",
 			"https://exa mple.com/space",
+			"https://example.com:0/invalid-port",
+			"https://example.com:99999/out-of-range-port",
 			"javascript:alert(1)",
 			"ftp://files.example.com/archive.tar.gz",
 			"file:///etc/passwd",
 			"data:text/html,hello",
 			"https://sho.rt/abc1234",
+			"https://sho.rt./abc1234",
 			"http://SHO.RT/xyz",
 			"https://sho.rt:8443/path"
 	})
 	void postLinksRejectsInvalidNonHttpOrSelfShorteningUrlsWithProblemDetail(String invalidUrl) {
-		ProblemDetail problem = restClient.post()
-				.uri("/api/v1/links")
-				.contentType(MediaType.APPLICATION_JSON)
-				.body(Map.of("destinationUrl", invalidUrl))
-				.exchange()
-				.expectStatus().isBadRequest()
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
-				.expectBody(ProblemDetail.class)
-				.returnResult()
-				.getResponseBody();
+		ProblemDetail problem = expectBadRequestProblem(Map.of("destinationUrl", invalidUrl));
 
-		assertThat(problem).isNotNull();
 		assertThat(problem.getStatus()).isEqualTo(400);
 		assertThat(problem.getTitle()).isNotBlank();
 		assertThat(problem.getDetail()).isNotBlank();
@@ -161,36 +117,16 @@ class ShortLinkHttpIntegrationTest {
 		String tooLongUrl = prefix + "a".repeat(2049 - prefix.length());
 		assertThat(tooLongUrl).hasSize(2049);
 
-		ProblemDetail problem = restClient.post()
-				.uri("/api/v1/links")
-				.contentType(MediaType.APPLICATION_JSON)
-				.body(Map.of("destinationUrl", tooLongUrl))
-				.exchange()
-				.expectStatus().isBadRequest()
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
-				.expectBody(ProblemDetail.class)
-				.returnResult()
-				.getResponseBody();
+		ProblemDetail problem = expectBadRequestProblem(Map.of("destinationUrl", tooLongUrl));
 
-		assertThat(problem).isNotNull();
 		assertThat(problem.getStatus()).isEqualTo(400);
 		assertThat(problem.getDetail()).isNotBlank();
 	}
 
 	@Test
 	void postLinksRejectsMissingDestinationUrlWithProblemDetail() {
-		ProblemDetail problem = restClient.post()
-				.uri("/api/v1/links")
-				.contentType(MediaType.APPLICATION_JSON)
-				.body("{}")
-				.exchange()
-				.expectStatus().isBadRequest()
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
-				.expectBody(ProblemDetail.class)
-				.returnResult()
-				.getResponseBody();
+		ProblemDetail problem = expectBadRequestProblem("{}");
 
-		assertThat(problem).isNotNull();
 		assertThat(problem.getStatus()).isEqualTo(400);
 		assertThat(problem.getDetail()).isNotBlank();
 	}
@@ -198,18 +134,7 @@ class ShortLinkHttpIntegrationTest {
 	@Test
 	void getShortCodeRedirectsWith302LocationAndNoStoreCacheControl() {
 		String destinationUrl = "https://example.com/docs/redirect-target?tab=overview#top";
-		Map<?, ?> created = restClient.post()
-				.uri("/api/v1/links")
-				.contentType(MediaType.APPLICATION_JSON)
-				.body(Map.of("destinationUrl", destinationUrl))
-				.exchange()
-				.expectStatus().isCreated()
-				.expectBody(Map.class)
-				.returnResult()
-				.getResponseBody();
-
-		assertThat(created).isNotNull();
-		String shortCode = (String) created.get("shortCode");
+		String shortCode = (String) createShortLink(destinationUrl).get("shortCode");
 
 		restClient.get()
 				.uri("/{shortCode}", shortCode)
@@ -238,27 +163,21 @@ class ShortLinkHttpIntegrationTest {
 
 	@Test
 	void getShortCodeMatchesCaseSensitively() {
-		Map<?, ?> created = restClient.post()
-				.uri("/api/v1/links")
-				.contentType(MediaType.APPLICATION_JSON)
-				.body(Map.of("destinationUrl", "https://example.com/case-sensitive"))
-				.exchange()
-				.expectStatus().isCreated()
-				.expectBody(Map.class)
-				.returnResult()
-				.getResponseBody();
-
-		assertThat(created).isNotNull();
-		String shortCode = (String) created.get("shortCode");
+		String shortCode = (String) createShortLink("https://example.com/case-sensitive").get("shortCode");
 		String swappedCase = swapFirstLetterCase(shortCode);
-
-		if (!swappedCase.equals(shortCode)) {
-			restClient.get()
-					.uri("/{shortCode}", swappedCase)
-					.exchange()
-					.expectStatus().isNotFound()
-					.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON);
+		for (int attempt = 0; attempt < 5 && swappedCase.equals(shortCode); attempt++) {
+			shortCode = (String) createShortLink("https://example.com/case-sensitive").get("shortCode");
+			swappedCase = swapFirstLetterCase(shortCode);
 		}
+		assertThat(swappedCase)
+				.as("expected at least one alphabetic character in Short Code to verify case-sensitivity")
+				.isNotEqualTo(shortCode);
+
+		restClient.get()
+				.uri("/{shortCode}", swappedCase)
+				.exchange()
+				.expectStatus().isNotFound()
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON);
 	}
 
 	@Test
@@ -307,6 +226,35 @@ class ShortLinkHttpIntegrationTest {
 				.getResponseBody();
 
 		assertThat(html).contains("Swagger UI");
+	}
+
+	private Map<?, ?> createShortLink(String destinationUrl) {
+		Map<?, ?> body = restClient.post()
+				.uri("/api/v1/links")
+				.contentType(MediaType.APPLICATION_JSON)
+				.body(Map.of("destinationUrl", destinationUrl))
+				.exchange()
+				.expectStatus().isCreated()
+				.expectBody(Map.class)
+				.returnResult()
+				.getResponseBody();
+		assertThat(body).isNotNull();
+		return body;
+	}
+
+	private ProblemDetail expectBadRequestProblem(Object requestBody) {
+		ProblemDetail problem = restClient.post()
+				.uri("/api/v1/links")
+				.contentType(MediaType.APPLICATION_JSON)
+				.body(requestBody)
+				.exchange()
+				.expectStatus().isBadRequest()
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+				.expectBody(ProblemDetail.class)
+				.returnResult()
+				.getResponseBody();
+		assertThat(problem).isNotNull();
+		return problem;
 	}
 
 	private static String swapFirstLetterCase(String value) {

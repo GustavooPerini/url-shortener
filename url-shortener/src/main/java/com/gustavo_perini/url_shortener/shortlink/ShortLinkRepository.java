@@ -24,25 +24,22 @@ public class ShortLinkRepository {
 				.single();
 	}
 
-	public ShortLink insert(String shortCode, String destinationUrl, boolean customAlias, Instant createdAt,
-			Instant expiresAt) {
+	public ShortLink insert(String shortCode, String destinationUrl, Instant createdAt) {
 		return jdbcClient.sql("""
-				INSERT INTO short_links (short_code, destination_url, is_custom_alias, created_at, expires_at)
-				VALUES (:shortCode, :destinationUrl, :customAlias, :createdAt, :expiresAt)
-				RETURNING id, short_code, destination_url, is_custom_alias, created_at, expires_at
+				INSERT INTO short_links (short_code, destination_url, created_at)
+				VALUES (:shortCode, :destinationUrl, :createdAt)
+				RETURNING id, short_code, destination_url, created_at
 				""")
 				.param("shortCode", shortCode)
 				.param("destinationUrl", destinationUrl)
-				.param("customAlias", customAlias)
 				.param("createdAt", OffsetDateTime.ofInstant(createdAt, ZoneOffset.UTC))
-				.param("expiresAt", expiresAt != null ? OffsetDateTime.ofInstant(expiresAt, ZoneOffset.UTC) : null)
 				.query(ShortLinkRepository::mapRow)
 				.single();
 	}
 
 	public Optional<ShortLink> findByShortCode(String shortCode) {
 		return jdbcClient.sql("""
-				SELECT id, short_code, destination_url, is_custom_alias, created_at, expires_at
+				SELECT id, short_code, destination_url, created_at
 				FROM short_links
 				WHERE short_code = :shortCode
 				""")
@@ -53,14 +50,11 @@ public class ShortLinkRepository {
 
 	private static ShortLink mapRow(ResultSet rs, int rowNum) throws SQLException {
 		OffsetDateTime createdAt = rs.getObject("created_at", OffsetDateTime.class);
-		OffsetDateTime expiresAt = rs.getObject("expires_at", OffsetDateTime.class);
 		return new ShortLink(
 				rs.getLong("id"),
 				rs.getString("short_code"),
 				rs.getString("destination_url"),
-				rs.getBoolean("is_custom_alias"),
-				createdAt.toInstant(),
-				expiresAt != null ? expiresAt.toInstant() : null);
+				createdAt.toInstant());
 	}
 
 }

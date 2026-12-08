@@ -30,7 +30,7 @@ public class ShortLinkService {
 		long sequenceId = shortLinkRepository.nextSequenceValue();
 		String shortCode = shortCodeCodec.encode(sequenceId);
 		Instant now = Instant.now(clock);
-		return shortLinkRepository.insert(shortCode, destinationUrl, false, now, null);
+		return shortLinkRepository.insert(shortCode, destinationUrl, now);
 	}
 
 	@Transactional(readOnly = true)

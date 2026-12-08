@@ -10,6 +10,10 @@ public class DestinationUrlValidator {
 
 	public static final int MAX_LENGTH = 2048;
 
+	private static final int MIN_PORT = 1;
+
+	private static final int MAX_PORT = 65535;
+
 	private final ShortenerProperties shortenerProperties;
 
 	public DestinationUrlValidator(ShortenerProperties shortenerProperties) {
@@ -43,10 +47,23 @@ public class DestinationUrlValidator {
 			throw new InvalidDestinationUrlException("Destination URL must include a valid host.");
 		}
 
-		if (host.equalsIgnoreCase(shortenerProperties.configuredHost())) {
+		int port = uri.getPort();
+		if (port != -1 && (port < MIN_PORT || port > MAX_PORT)) {
+			throw new InvalidDestinationUrlException("Destination URL has an invalid port.");
+		}
+
+		if (normalizeHost(host).equalsIgnoreCase(normalizeHost(shortenerProperties.configuredHost()))) {
 			throw new InvalidDestinationUrlException(
 					"Destination URL must not point to this URL shortener's own host.");
 		}
+	}
+
+	private static String normalizeHost(String host) {
+		int end = host.length();
+		while (end > 0 && host.charAt(end - 1) == '.') {
+			end--;
+		}
+		return host.substring(0, end);
 	}
 
 }
