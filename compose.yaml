@@ -29,7 +29,7 @@ services:
       DURATION: ${DURATION:-30s}
       ACTIVE_LINKS_COUNT: ${ACTIVE_LINKS_COUNT:-100}
       EXPIRED_LINKS_COUNT: ${EXPIRED_LINKS_COUNT:-20}
-      UNKNOWN_LINKS_COUNT: ${UNKNOWN_LINKS_COUNT:-50}
+      UNKNOWN_CODES_COUNT: ${UNKNOWN_CODES_COUNT:-50}
     volumes:
       - ./load-tests/k6:/scripts:ro
     command: ["run", "/scripts/read-heavy-baseline.js"]

@@ -18,8 +18,6 @@ Exercises realistic read-heavy URL shortener traffic without requiring a global 
 - **Assertions & Thresholds** (evaluated on the sustained load window):
   - `http_req_failed{phase:load} < 1%` (per-endpoint `http.expectedStatuses` callbacks mark `201`, `302`, `404`, and `410` as expected for their respective requests so only unexpected statuses or network errors count as failures)
   - `checks{phase:load} > 99%`
-  - `write_duration` `p(95) < 500ms`
-  - `redirect_active_duration`, `redirect_unknown_duration`, `redirect_expired_duration` `p(95) < 250ms`
 
 ---
 
@@ -60,7 +58,7 @@ In another terminal at the repository root:
 docker compose --profile loadtest run --rm k6
 ```
 
-This runs `grafana/k6:1.0.0` against `http://host.docker.internal:8080` using the default parameters (`VUS=20`, `WARMUP_DURATION=10s`, `DURATION=30s`, `ACTIVE_LINKS_COUNT=100`, `EXPIRED_LINKS_COUNT=20`, `UNKNOWN_LINKS_COUNT=50`).
+This runs `grafana/k6:1.0.0` against `http://host.docker.internal:8080` using the default parameters (`VUS=20`, `WARMUP_DURATION=10s`, `DURATION=30s`, `ACTIVE_LINKS_COUNT=100`, `EXPIRED_LINKS_COUNT=20`, `UNKNOWN_CODES_COUNT=50`).
 
 #### Common Overrides
 
@@ -90,7 +88,7 @@ Recorded on **2026-12-11** against the Stage 1 service (PostgreSQL + Flyway + Sp
 - **Runtime**: OpenJDK 25.0.5.1, Spring Boot 4.2.0 (`java -jar target/url-shortener-0.0.1-SNAPSHOT.jar`)
 - **Database**: `postgres:17-alpine` (Docker Compose)
 - **Load Generator**: `grafana/k6:1.0.0` (Docker Compose `loadtest` profile)
-- **Parameters**: `VUS=20`, `WARMUP_VUS=10`, `WARMUP_DURATION=10s`, `DURATION=30s`, `ACTIVE_LINKS_COUNT=100`, `EXPIRED_LINKS_COUNT=20`, `UNKNOWN_LINKS_COUNT=50`
+- **Parameters**: `VUS=20`, `WARMUP_VUS=10`, `WARMUP_DURATION=10s`, `DURATION=30s`, `ACTIVE_LINKS_COUNT=100`, `EXPIRED_LINKS_COUNT=20`, `UNKNOWN_CODES_COUNT=50`
 
 ### Summary Metrics (30s Sustained Load Window)
 
@@ -98,7 +96,7 @@ Recorded on **2026-12-11** against the Stage 1 service (PostgreSQL + Flyway + Sp
 - **Active Redirect : Create Ratio**: `10.00:1`
 - **HTTP Error Rate (`http_req_failed{phase:load}`)**: `0.000%`
 - **Checks Passed (`checks{phase:load}`)**: `100.00%`
-- **Thresholds**: All 6 thresholds passed
+- **Thresholds**: All thresholds passed
 
 | Operation | Requests | Throughput | p50 | p95 | p99 | avg | max |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

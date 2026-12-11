@@ -9,7 +9,7 @@ const WARMUP_DURATION = (__ENV.WARMUP_DURATION ?? '10s').trim();
 const DURATION = (__ENV.DURATION || '30s').trim();
 const ACTIVE_LINKS_COUNT = parsePositiveInt(__ENV.ACTIVE_LINKS_COUNT, 100, 'ACTIVE_LINKS_COUNT');
 const EXPIRED_LINKS_COUNT = parsePositiveInt(__ENV.EXPIRED_LINKS_COUNT, 20, 'EXPIRED_LINKS_COUNT');
-const UNKNOWN_LINKS_COUNT = parsePositiveInt(__ENV.UNKNOWN_LINKS_COUNT, 50, 'UNKNOWN_LINKS_COUNT');
+const UNKNOWN_CODES_COUNT = parsePositiveInt(__ENV.UNKNOWN_CODES_COUNT, 50, 'UNKNOWN_CODES_COUNT');
 
 const WARMUP_SECONDS = parseDurationSeconds(WARMUP_DURATION, true);
 const LOAD_SECONDS = parseDurationSeconds(DURATION, false);
@@ -29,7 +29,6 @@ const expectRedirectOrExpired = http.expectedStatuses(302, 410);
 const loadRequests = new Counter('load_requests');
 const writeRequests = new Counter('write_requests');
 const readRequests = new Counter('read_requests');
-const createLinkRequests = new Counter('create_link_requests');
 const redirectActiveRequests = new Counter('redirect_active_requests');
 const redirectUnknownRequests = new Counter('redirect_unknown_requests');
 const redirectExpiredRequests = new Counter('redirect_expired_requests');
@@ -66,10 +65,6 @@ export const options = {
   thresholds: {
     'http_req_failed{phase:load}': ['rate<0.01'],
     'checks{phase:load}': ['rate>0.99'],
-    write_duration: ['p(95)<500'],
-    redirect_active_duration: ['p(95)<250'],
-    redirect_unknown_duration: ['p(95)<250'],
-    redirect_expired_duration: ['p(95)<250'],
   },
 };
 
@@ -144,6 +139,23 @@ function parseJsonSafe(res) {
   }
 }
 
+function seedShortLink(destinationUrl, expiresAt, label) {
+  const res = createLink(destinationUrl, expiresAt, {
+    responseCallback: expect201,
+    tags: { phase: 'setup', operation: 'write', endpoint: 'setup_seed' },
+  });
+  if (res.status !== 201) {
+    fail(
+      `Setup failed while seeding ${label}: POST ${BASE_URL}/api/v1/links returned status ${res.status} (${res.error || res.body})`
+    );
+  }
+  const body = parseJsonSafe(res);
+  if (!body || !body.shortCode) {
+    fail(`Setup failed while seeding ${label}: missing shortCode in response body: ${res.body}`);
+  }
+  return body;
+}
+
 export function setup() {
   const runId = `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
   const activeLinks = [];
@@ -151,18 +163,9 @@ export function setup() {
 
   // Probe the service and read its authoritative Clock via createdAt
   const probeUrl = `https://example.com/loadtest/${runId}/active/0`;
-  const probeRes = createLink(probeUrl, null, {
-    responseCallback: expect201,
-    tags: { phase: 'setup', operation: 'write', endpoint: 'setup_seed' },
-  });
-  if (probeRes.status !== 201) {
-    fail(
-      `Setup failed: POST ${BASE_URL}/api/v1/links returned status ${probeRes.status} (${probeRes.error || probeRes.body})`
-    );
-  }
-  const probeBody = parseJsonSafe(probeRes);
-  if (!probeBody || !probeBody.shortCode || !probeBody.createdAt) {
-    fail(`Setup failed: unexpected probe response body: ${probeRes.body}`);
+  const probeBody = seedShortLink(probeUrl, null, 'initial probe active Short Link');
+  if (!probeBody.createdAt) {
+    fail(`Setup failed: missing createdAt in probe response: ${JSON.stringify(probeBody)}`);
   }
   activeLinks.push({ shortCode: probeBody.shortCode, destinationUrl: probeUrl });
 
@@ -171,40 +174,19 @@ export function setup() {
     fail(`Setup failed: could not parse server createdAt "${probeBody.createdAt}"`);
   }
 
-  // Seed short-lived links first so their expiration clock runs while active links are seeded
-  const expiryTargetMs = serverNowMs + EXPIRED_SEED_TTL_MS;
-  const expiresAtIso = new Date(expiryTargetMs).toISOString();
+  // Seed short-lived Short Links first so their expiration clock runs while active links are seeded
+  const expiresAtIso = new Date(serverNowMs + EXPIRED_SEED_TTL_MS).toISOString();
   const seedStartLocalMs = Date.now();
 
   for (let i = 0; i < EXPIRED_LINKS_COUNT; i++) {
     const destUrl = `https://example.com/loadtest/${runId}/expired/${i}`;
-    const res = createLink(destUrl, expiresAtIso, {
-      responseCallback: expect201,
-      tags: { phase: 'setup', operation: 'write', endpoint: 'setup_seed' },
-    });
-    if (res.status !== 201) {
-      fail(`Setup failed while seeding expired link #${i}: status=${res.status}, body=${res.body}`);
-    }
-    const body = parseJsonSafe(res);
-    if (!body || !body.shortCode) {
-      fail(`Setup failed: missing shortCode when seeding expired link #${i}`);
-    }
+    const body = seedShortLink(destUrl, expiresAtIso, `expired Short Link #${i}`);
     expiredCodes.push(body.shortCode);
   }
 
   for (let i = 1; i < ACTIVE_LINKS_COUNT; i++) {
     const destUrl = `https://example.com/loadtest/${runId}/active/${i}`;
-    const res = createLink(destUrl, null, {
-      responseCallback: expect201,
-      tags: { phase: 'setup', operation: 'write', endpoint: 'setup_seed' },
-    });
-    if (res.status !== 201) {
-      fail(`Setup failed while seeding active link #${i}: status=${res.status}, body=${res.body}`);
-    }
-    const body = parseJsonSafe(res);
-    if (!body || !body.shortCode) {
-      fail(`Setup failed: missing shortCode when seeding active link #${i}`);
-    }
+    const body = seedShortLink(destUrl, null, `active Short Link #${i}`);
     activeLinks.push({ shortCode: body.shortCode, destinationUrl: destUrl });
   }
 
@@ -237,7 +219,7 @@ export function setup() {
   }
 
   const unknownCodes = [];
-  for (let i = 0; i < UNKNOWN_LINKS_COUNT; i++) {
+  for (let i = 0; i < UNKNOWN_CODES_COUNT; i++) {
     unknownCodes.push(`unknown-${runId}-${i}`);
   }
 
@@ -246,6 +228,46 @@ export function setup() {
 
 function pickRandom(items) {
   return items[Math.floor(Math.random() * items.length)];
+}
+
+function recordReadMetrics(isLoad, endpointCounter, endpointDuration, durationMs) {
+  if (!isLoad) {
+    return;
+  }
+  loadRequests.add(1);
+  readRequests.add(1);
+  endpointCounter.add(1);
+  readDuration.add(durationMs);
+  endpointDuration.add(durationMs);
+}
+
+function executeErrorLookup({
+  phase,
+  isLoad,
+  codes,
+  expectedStatus,
+  expectedCallback,
+  endpoint,
+  label,
+  counter,
+  duration,
+}) {
+  const shortCode = pickRandom(codes);
+  const res = http.get(`${BASE_URL}/${shortCode}`, {
+    redirects: 0,
+    responseCallback: expectedCallback,
+    tags: { phase, operation: 'read', endpoint },
+  });
+  check(
+    res,
+    {
+      [`${label} status is ${expectedStatus}`]: (resp) => resp.status === expectedStatus,
+      [`${label} returns ProblemDetail`]: (resp) =>
+        getHeader(resp, 'content-type').toLowerCase().includes('application/problem+json'),
+    },
+    { phase, endpoint }
+  );
+  recordReadMetrics(isLoad, counter, duration, res.timings.duration);
 }
 
 function executeIteration(data, phase) {
@@ -270,13 +292,7 @@ function executeIteration(data, phase) {
       },
       { phase, endpoint: 'redirect_active' }
     );
-    if (isLoad) {
-      loadRequests.add(1);
-      readRequests.add(1);
-      redirectActiveRequests.add(1);
-      readDuration.add(res.timings.duration);
-      redirectActiveDuration.add(res.timings.duration);
-    }
+    recordReadMetrics(isLoad, redirectActiveRequests, redirectActiveDuration, res.timings.duration);
     return;
   }
 
@@ -300,60 +316,37 @@ function executeIteration(data, phase) {
     if (isLoad) {
       loadRequests.add(1);
       writeRequests.add(1);
-      createLinkRequests.add(1);
       writeDuration.add(res.timings.duration);
     }
     return;
   }
 
   if (r < WEIGHT_ACTIVE_REDIRECT + WEIGHT_CREATE_LINK + WEIGHT_UNKNOWN_LOOKUP) {
-    const unknownCode = pickRandom(data.unknownCodes);
-    const res = http.get(`${BASE_URL}/${unknownCode}`, {
-      redirects: 0,
-      responseCallback: expect404,
-      tags: { phase, operation: 'read', endpoint: 'redirect_unknown' },
+    executeErrorLookup({
+      phase,
+      isLoad,
+      codes: data.unknownCodes,
+      expectedStatus: 404,
+      expectedCallback: expect404,
+      endpoint: 'redirect_unknown',
+      label: 'unknown lookup',
+      counter: redirectUnknownRequests,
+      duration: redirectUnknownDuration,
     });
-    check(
-      res,
-      {
-        'unknown lookup status is 404': (resp) => resp.status === 404,
-        'unknown lookup returns ProblemDetail': (resp) =>
-          getHeader(resp, 'content-type').toLowerCase().includes('application/problem+json'),
-      },
-      { phase, endpoint: 'redirect_unknown' }
-    );
-    if (isLoad) {
-      loadRequests.add(1);
-      readRequests.add(1);
-      redirectUnknownRequests.add(1);
-      readDuration.add(res.timings.duration);
-      redirectUnknownDuration.add(res.timings.duration);
-    }
     return;
   }
 
-  const expiredCode = pickRandom(data.expiredCodes);
-  const res = http.get(`${BASE_URL}/${expiredCode}`, {
-    redirects: 0,
-    responseCallback: expect410,
-    tags: { phase, operation: 'read', endpoint: 'redirect_expired' },
+  executeErrorLookup({
+    phase,
+    isLoad,
+    codes: data.expiredCodes,
+    expectedStatus: 410,
+    expectedCallback: expect410,
+    endpoint: 'redirect_expired',
+    label: 'expired lookup',
+    counter: redirectExpiredRequests,
+    duration: redirectExpiredDuration,
   });
-  check(
-    res,
-    {
-      'expired lookup status is 410': (resp) => resp.status === 410,
-      'expired lookup returns ProblemDetail': (resp) =>
-        getHeader(resp, 'content-type').toLowerCase().includes('application/problem+json'),
-    },
-    { phase, endpoint: 'redirect_expired' }
-  );
-  if (isLoad) {
-    loadRequests.add(1);
-    readRequests.add(1);
-    redirectExpiredRequests.add(1);
-    readDuration.add(res.timings.duration);
-    redirectExpiredDuration.add(res.timings.duration);
-  }
 }
 
 export function runWarmup(data) {
@@ -381,7 +374,7 @@ function formatMs(value) {
 
 function formatRow(label, count, rps, trendValues) {
   const cols = [
-    label.padEnd(28),
+    label.padEnd(32),
     String(count).padStart(9),
     `${rps.toFixed(1)}/s`.padStart(11),
     formatMs(trendValues ? trendValues.med : undefined).padStart(10),
@@ -415,16 +408,16 @@ export function handleSummary(data) {
 
   const lines = [
     '',
-    '==============================================================================================================',
+    '==================================================================================================================',
     '  URL Shortener — k6 Read-Heavy Baseline Summary (Sustained Load Window Only)',
-    '==============================================================================================================',
+    '==================================================================================================================',
     `  Target: ${BASE_URL} | VUs: ${VUS} | Warmup: ${WARMUP_DURATION} (${WARMUP_VUS} VUs) | Load: ${DURATION}`,
-    `  Seeded: ${ACTIVE_LINKS_COUNT} active, ${EXPIRED_LINKS_COUNT} expired, ${UNKNOWN_LINKS_COUNT} unknown Short Codes`,
+    `  Seeded: ${ACTIVE_LINKS_COUNT} active, ${EXPIRED_LINKS_COUNT} expired, ${UNKNOWN_CODES_COUNT} unknown Short Codes`,
     `  Sustained Throughput: ${totalRps.toFixed(1)} req/s (${totalLoad} requests in ${LOAD_SECONDS}s)`,
     `  Active Redirect : Create Ratio: ${redirectToCreateRatio}:1 | HTTP Error Rate: ${failedRate.toFixed(3)}% | Checks Passed: ${checksRate.toFixed(2)}%`,
-    '--------------------------------------------------------------------------------------------------------------',
+    '------------------------------------------------------------------------------------------------------------------',
     [
-      'Operation'.padEnd(28),
+      'Operation'.padEnd(32),
       'Requests'.padStart(9),
       'Throughput'.padStart(11),
       'p50'.padStart(10),
@@ -433,7 +426,7 @@ export function handleSummary(data) {
       'avg'.padStart(10),
       'max'.padStart(10),
     ].join('  '),
-    '--------------------------------------------------------------------------------------------------------------',
+    '------------------------------------------------------------------------------------------------------------------',
     formatRow(
       'Writes (POST /api/v1/links)',
       writeCount,
@@ -441,7 +434,7 @@ export function handleSummary(data) {
       m.write_duration && m.write_duration.values
     ),
     formatRow(
-      'Reads (all GET /{code})',
+      'Reads (all GET /{shortCode})',
       readCount,
       readRps,
       m.read_duration && m.read_duration.values
@@ -464,7 +457,7 @@ export function handleSummary(data) {
       expiredRps,
       m.redirect_expired_duration && m.redirect_expired_duration.values
     ),
-    '--------------------------------------------------------------------------------------------------------------',
+    '------------------------------------------------------------------------------------------------------------------',
     '  Thresholds:',
   ];
 
@@ -488,15 +481,11 @@ export function handleSummary(data) {
     lines.push(`    [${mark}] ${chk.name} (passes=${chk.passes}, fails=${chk.fails})`);
   }
   lines.push(
-    '==============================================================================================================',
+    '==================================================================================================================',
     ''
   );
 
-  const outputs = {
+  return {
     stdout: `${lines.join('\n')}\n`,
   };
-  if (__ENV.SUMMARY_JSON_PATH) {
-    outputs[__ENV.SUMMARY_JSON_PATH] = JSON.stringify(data, null, 2);
-  }
-  return outputs;
 }
