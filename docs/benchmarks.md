@@ -25,17 +25,22 @@ Exercises realistic read-heavy URL shortener traffic without requiring a global 
 
 Run all commands from the repository root. No global `k6` installation is needed.
 
-### 1. Start PostgreSQL via Docker Compose
+### 1. Start Backing Infrastructure via Docker Compose
 
 ```bash
+# Stage 1 (PostgreSQL only)
 docker compose up -d --wait postgres
+
+# Stage 2+ (PostgreSQL + Redis)
+docker compose up -d --wait postgres redis
 ```
 
-*(Optional, for a clean database before benchmarking:)*
+*(Optional, for a clean database and cache before benchmarking:)*
 
 ```bash
 docker compose exec -T postgres psql -U url_shortener -d url_shortener \
   -c "TRUNCATE TABLE short_links RESTART IDENTITY; ALTER SEQUENCE short_link_seq RESTART WITH 1;"
+docker compose exec -T redis redis-cli FLUSHALL
 ```
 
 ### 2. Build and Start the Spring Boot Service
@@ -114,11 +119,50 @@ Recorded on **2026-12-11** against the Stage 1 service (PostgreSQL + Flyway + Sp
 
 ---
 
+## Stage 2 — Redis Cache-Aside & Negative Caching
+
+Recorded on **2026-12-11** against the Stage 2 service (PostgreSQL + Flyway + Spring JDBC + Redis cache-aside on `GET /{shortCode}` with `min(24h, expiresAt - now)` TTL, 60s negative caching for `404`/`410`, post-commit write eviction, and PostgreSQL fallback; no Kafka analytics, no rate limiting).
+
+### Environment
+
+- **CPU**: Intel Core Ultra 5 125H (18 logical CPUs)
+- **Memory**: 14 GiB RAM
+- **OS / Kernel**: Linux 7.0.0-48-generic
+- **Runtime**: OpenJDK 25.0.5.1, Spring Boot 4.2.0 (`java -jar target/url-shortener-0.0.1-SNAPSHOT.jar`)
+- **Backing Services**: `postgres:17-alpine` + `redis:7-alpine` (Docker Compose)
+- **Load Generator**: `grafana/k6:1.0.0` (Docker Compose `loadtest` profile)
+- **Parameters**: `VUS=20`, `WARMUP_VUS=10`, `WARMUP_DURATION=10s`, `DURATION=30s`, `ACTIVE_LINKS_COUNT=100`, `EXPIRED_LINKS_COUNT=20`, `UNKNOWN_CODES_COUNT=50`
+
+### Summary Metrics (30s Sustained Load Window)
+
+- **Sustained Throughput**: `13,103.0 req/s` (`393,090` total requests — **+64.8%** vs. Stage 1)
+- **Active Redirect : Create Ratio**: `9.97:1`
+- **HTTP Error Rate (`http_req_failed{phase:load}`)**: `0.000%`
+- **Checks Passed (`checks{phase:load}`)**: `100.00%`
+- **Redis Cache Hit Rate (warmup + load)**: `99.96%` (`484,317` keyspace hits / `175` keyspace misses across the 170 seeded active, expired, and unknown codes)
+- **Thresholds**: All thresholds passed
+
+| Operation | Requests | Throughput | p50 | p95 | p99 | avg | max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Writes (`POST /api/v1/links`)** | 31,519 | 1,050.6 req/s | 2.79 ms | 4.74 ms | 6.99 ms | 2.87 ms | 50.59 ms |
+| **Reads (all `GET /{shortCode}`)** | 361,571 | 12,052.4 req/s | 1.01 ms | 2.08 ms | 3.69 ms | 1.10 ms | 10.50 ms |
+| Active Redirect (`302 Found`) | 314,397 | 10,479.9 req/s | 1.00 ms | 2.06 ms | 3.67 ms | 1.08 ms | 9.45 ms |
+| Unknown Lookup (`404 Not Found`) | 23,746 | 791.5 req/s | 1.08 ms | 2.22 ms | 3.85 ms | 1.18 ms | 9.71 ms |
+| Expired Lookup (`410 Gone`) | 23,428 | 780.9 req/s | 1.09 ms | 2.23 ms | 3.80 ms | 1.18 ms | 10.50 ms |
+
+### Stage 2 Observations
+
+- Serving reads from Redis cut aggregate read p50 nearly in half (`1.89 ms` → `1.01 ms`, **-46.6%**) and reduced read p95 (`3.74 ms` → `2.08 ms`, **-44.4%**) and p99 (`5.56 ms` → `3.69 ms`, **-33.6%**), lifting sustained read throughput from `7,313.2 req/s` to `12,052.4 req/s` (**+64.8%**).
+- Negative caching eliminated PostgreSQL cache penetration for both `404` (`2.04 ms` → `1.08 ms` p50) and `410` (`2.07 ms` → `1.09 ms` p50) lookups, matching active redirect latency closely.
+- Offloading ~12k reads/s from PostgreSQL also improved write latency (`3.10 ms` → `2.79 ms` p50, `5.45 ms` → `4.74 ms` p95) and write throughput (`635.7` → `1,050.6 req/s`) despite adding post-commit Redis eviction on `POST /api/v1/links`.
+
+---
+
 ## Cross-Stage Comparison
 
 | Stage | Configuration | Total Throughput | Write p50 / p95 / p99 | Read p50 / p95 / p99 | Active `302` p50 / p95 / p99 | Error Rate |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | **Stage 1** | PostgreSQL only | 7,948.9 req/s | 3.10 / 5.45 / 7.55 ms | 1.89 / 3.74 / 5.56 ms | 1.87 / 3.69 / 5.52 ms | 0.000% |
-| **Stage 2** | + Redis cache-aside & negative cache | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
+| **Stage 2** | + Redis cache-aside & negative cache | 13,103.0 req/s | 2.79 / 4.74 / 6.99 ms | 1.01 / 2.08 / 3.69 ms | 1.00 / 2.06 / 3.67 ms | 0.000% |
 | **Stage 3** | + Async Kafka **Click** analytics | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
 | **Stage 4** | + Rate limiting & Caffeine L1 hot-key | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
