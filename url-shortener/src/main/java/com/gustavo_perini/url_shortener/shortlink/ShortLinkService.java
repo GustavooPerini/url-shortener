@@ -71,4 +71,11 @@ public class ShortLinkService {
 		return shortLink;
 	}
 
+	@Transactional(readOnly = true)
+	public ShortLinkMetadata getMetadata(String shortCode) {
+		ShortLink shortLink = shortLinkRepository.findByShortCode(shortCode)
+				.orElseThrow(() -> new ShortLinkNotFoundException(shortCode));
+		return new ShortLinkMetadata(shortLink, shortLink.statusAt(Instant.now(clock)));
+	}
+
 }

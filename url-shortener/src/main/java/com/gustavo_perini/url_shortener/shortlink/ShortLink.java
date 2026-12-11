@@ -14,4 +14,8 @@ public record ShortLink(
 		return expiresAt != null && !instant.isBefore(expiresAt);
 	}
 
+	public ShortLinkStatus statusAt(Instant instant) {
+		return isExpiredAt(instant) ? ShortLinkStatus.EXPIRED : ShortLinkStatus.ACTIVE;
+	}
+
 }
