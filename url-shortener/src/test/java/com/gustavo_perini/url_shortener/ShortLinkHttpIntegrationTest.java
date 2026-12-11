@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.gustavo_perini.url_shortener.shortlink.ShortCodeCodec;
 import java.net.http.HttpClient;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -62,6 +63,8 @@ class ShortLinkHttpIntegrationTest {
 		assertThat(body.get("shortUrl")).isEqualTo("https://sho.rt/" + shortCode);
 		assertThat(body.get("destinationUrl")).isEqualTo("https://example.com/articles/url-shortener?ref=test");
 		assertThat(body.get("createdAt")).isEqualTo(fixedTime.toString());
+		assertThat(body.containsKey("expiresAt")).isTrue();
+		assertThat(body.get("expiresAt")).isNull();
 	}
 
 	@Test
@@ -210,7 +213,7 @@ class ShortLinkHttpIntegrationTest {
 
 		Map<String, Object> getRedirect = (Map<String, Object>) ((Map<String, Object>) paths.get("/{shortCode}")).get("get");
 		Map<String, Object> redirectResponses = (Map<String, Object>) getRedirect.get("responses");
-		assertThat(redirectResponses).containsKeys("302", "404");
+		assertThat(redirectResponses).containsKeys("302", "404", "410");
 	}
 
 	@Test
@@ -427,14 +430,202 @@ class ShortLinkHttpIntegrationTest {
 				.expectHeader().valueEquals(HttpHeaders.LOCATION, autoDestination);
 	}
 
+	@Test
+	void postLinksWithFutureExpiresAtReturnsExpiresAtInCreatedResponse() {
+		Instant now = Instant.parse("2026-07-01T10:00:00Z");
+		Instant expiresAt = Instant.parse("2026-07-02T10:00:00Z");
+		clock.setInstant(now);
+
+		Map<?, ?> body = createShortLink("https://example.com/expiring-link", null, expiresAt);
+
+		String shortCode = (String) body.get("shortCode");
+		assertThat(shortCode).matches("^[a-zA-Z0-9]{7}$");
+		assertThat(body.get("createdAt")).isEqualTo(now.toString());
+		assertThat(body.get("expiresAt")).isEqualTo(expiresAt.toString());
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {
+			"2026-07-01T09:59:59Z",
+			"2026-07-01T10:00:00Z"
+	})
+	void postLinksRejectsPastOrCurrentExpiresAtWith400ProblemDetail(String nonFutureExpiresAt) {
+		clock.setInstant(Instant.parse("2026-07-01T10:00:00Z"));
+
+		ProblemDetail problem = expectBadRequestProblem(Map.of(
+				"destinationUrl", "https://example.com/not-future",
+				"expiresAt", nonFutureExpiresAt));
+
+		assertThat(problem.getStatus()).isEqualTo(400);
+		assertThat(problem.getTitle()).isEqualTo("Invalid Expiration Time");
+		assertThat(problem.getDetail()).containsIgnoringCase("future");
+	}
+
+	@Test
+	void postLinksRejectsMalformedExpiresAtWith400ProblemDetail() {
+		ProblemDetail problem = expectBadRequestProblem(Map.of(
+				"destinationUrl", "https://example.com/malformed-expiration",
+				"expiresAt", "not-a-timestamp"));
+
+		assertThat(problem.getStatus()).isEqualTo(400);
+		assertThat(problem.getTitle()).isNotBlank();
+		assertThat(problem.getDetail()).isNotBlank();
+	}
+
+	@Test
+	void getShortCodeRedirectsBeforeExpiresAtAndReturns410GoneAtAndAfterExpiresAt() {
+		Instant createdAt = Instant.parse("2026-08-01T12:00:00Z");
+		Instant expiresAt = Instant.parse("2026-08-01T13:00:00Z");
+		clock.setInstant(createdAt);
+		String destinationUrl = "https://example.com/temporary-destination";
+
+		String shortCode = (String) createShortLink(destinationUrl, null, expiresAt).get("shortCode");
+
+		clock.setInstant(expiresAt.minusMillis(1));
+		restClient.get()
+				.uri("/{shortCode}", shortCode)
+				.exchange()
+				.expectStatus().isFound()
+				.expectHeader().valueEquals(HttpHeaders.LOCATION, destinationUrl)
+				.expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store");
+
+		clock.setInstant(expiresAt);
+		ProblemDetail atExpiry = restClient.get()
+				.uri("/{shortCode}", shortCode)
+				.exchange()
+				.expectStatus().isEqualTo(HttpStatus.GONE)
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+				.expectBody(ProblemDetail.class)
+				.returnResult()
+				.getResponseBody();
+
+		assertThat(atExpiry).isNotNull();
+		assertThat(atExpiry.getStatus()).isEqualTo(410);
+		assertThat(atExpiry.getTitle()).isEqualTo("Short Link Expired");
+		assertThat(atExpiry.getDetail()).contains(shortCode);
+
+		clock.setInstant(expiresAt.plusSeconds(3600));
+		ProblemDetail afterExpiry = restClient.get()
+				.uri("/{shortCode}", shortCode)
+				.exchange()
+				.expectStatus().isEqualTo(HttpStatus.GONE)
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+				.expectBody(ProblemDetail.class)
+				.returnResult()
+				.getResponseBody();
+
+		assertThat(afterExpiry).isNotNull();
+		assertThat(afterExpiry.getStatus()).isEqualTo(410);
+		assertThat(afterExpiry.getTitle()).isEqualTo("Short Link Expired");
+		assertThat(afterExpiry.getDetail()).contains(shortCode);
+	}
+
+	@Test
+	void nonExpiringShortLinkContinuesToRedirectFarInTheFuture() {
+		Instant createdAt = Instant.parse("2026-08-01T12:00:00Z");
+		clock.setInstant(createdAt);
+		String destinationUrl = "https://example.com/permanent-destination";
+
+		String shortCode = (String) createShortLink(destinationUrl).get("shortCode");
+
+		clock.setInstant(Instant.parse("2099-12-31T23:59:59Z"));
+		restClient.get()
+				.uri("/{shortCode}", shortCode)
+				.exchange()
+				.expectStatus().isFound()
+				.expectHeader().valueEquals(HttpHeaders.LOCATION, destinationUrl)
+				.expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store");
+	}
+
+	@Test
+	void expiredCustomAliasIsPermanentlyRetiredAndCannotBeReclaimed() {
+		Instant createdAt = Instant.parse("2026-09-01T08:00:00Z");
+		Instant expiresAt = Instant.parse("2026-09-01T09:00:00Z");
+		clock.setInstant(createdAt);
+		String alias = "retired-promo";
+		String originalDestination = "https://example.com/old-promo";
+
+		Map<?, ?> created = createShortLink(originalDestination, alias, expiresAt);
+		assertThat(created.get("shortCode")).isEqualTo(alias);
+		assertThat(created.get("expiresAt")).isEqualTo(expiresAt.toString());
+
+		restClient.get()
+				.uri("/{shortCode}", alias)
+				.exchange()
+				.expectStatus().isFound()
+				.expectHeader().valueEquals(HttpHeaders.LOCATION, originalDestination);
+
+		clock.setInstant(expiresAt.plusSeconds(60));
+		restClient.get()
+				.uri("/{shortCode}", alias)
+				.exchange()
+				.expectStatus().isEqualTo(HttpStatus.GONE)
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON);
+
+		ProblemDetail conflict = expectConflictProblem(Map.of(
+				"destinationUrl", "https://example.com/hijacked-promo",
+				"customAlias", alias,
+				"expiresAt", expiresAt.plusSeconds(7200).toString()));
+
+		assertThat(conflict.getStatus()).isEqualTo(409);
+		assertThat(conflict.getTitle()).isEqualTo("Custom Alias Already Exists");
+		assertThat(conflict.getDetail()).contains(alias);
+
+		restClient.get()
+				.uri("/{shortCode}", alias)
+				.exchange()
+				.expectStatus().isEqualTo(HttpStatus.GONE)
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON);
+	}
+
+	@Test
+	void expiredAutoGeneratedShortCodeIsPermanentlyRetiredAndCannotBeClaimedAsCustomAlias() {
+		Instant createdAt = Instant.parse("2026-09-02T08:00:00Z");
+		Instant expiresAt = Instant.parse("2026-09-02T09:00:00Z");
+		clock.setInstant(createdAt);
+
+		String shortCode = (String) createShortLink("https://example.com/expiring-auto", null, expiresAt)
+				.get("shortCode");
+
+		clock.setInstant(expiresAt);
+		restClient.get()
+				.uri("/{shortCode}", shortCode)
+				.exchange()
+				.expectStatus().isEqualTo(HttpStatus.GONE)
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON);
+
+		ProblemDetail conflict = expectConflictProblem(Map.of(
+				"destinationUrl", "https://example.com/reclaim-auto-code",
+				"customAlias", shortCode));
+
+		assertThat(conflict.getStatus()).isEqualTo(409);
+		assertThat(conflict.getTitle()).isEqualTo("Custom Alias Already Exists");
+		assertThat(conflict.getDetail()).contains(shortCode);
+
+		restClient.get()
+				.uri("/{shortCode}", shortCode)
+				.exchange()
+				.expectStatus().isEqualTo(HttpStatus.GONE)
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON);
+	}
+
 	private Map<?, ?> createShortLink(String destinationUrl) {
-		return createShortLink(destinationUrl, null);
+		return createShortLink(destinationUrl, null, null);
 	}
 
 	private Map<?, ?> createShortLink(String destinationUrl, String customAlias) {
-		Map<String, Object> payload = customAlias == null
-				? Map.of("destinationUrl", destinationUrl)
-				: Map.of("destinationUrl", destinationUrl, "customAlias", customAlias);
+		return createShortLink(destinationUrl, customAlias, null);
+	}
+
+	private Map<?, ?> createShortLink(String destinationUrl, String customAlias, Instant expiresAt) {
+		LinkedHashMap<String, Object> payload = new LinkedHashMap<>();
+		payload.put("destinationUrl", destinationUrl);
+		if (customAlias != null) {
+			payload.put("customAlias", customAlias);
+		}
+		if (expiresAt != null) {
+			payload.put("expiresAt", expiresAt.toString());
+		}
 		Map<?, ?> body = restClient.post()
 				.uri("/api/v1/links")
 				.contentType(MediaType.APPLICATION_JSON)

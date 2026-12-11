@@ -7,5 +7,11 @@ public record ShortLink(
 		String shortCode,
 		String destinationUrl,
 		boolean isCustomAlias,
-		Instant createdAt) {
+		Instant createdAt,
+		Instant expiresAt) {
+
+	public boolean isExpiredAt(Instant instant) {
+		return expiresAt != null && !instant.isBefore(expiresAt);
+	}
+
 }

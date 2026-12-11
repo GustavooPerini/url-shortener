@@ -45,7 +45,7 @@ public class ShortLinkController {
 							schema = @Schema(implementation = CreateShortLinkResponse.class))),
 			@ApiResponse(
 					responseCode = "400",
-					description = "Invalid Destination URL or Custom Alias",
+					description = "Invalid Destination URL, Custom Alias, or expiration time",
 					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
 							schema = @Schema(implementation = ProblemDetail.class))),
 			@ApiResponse(
@@ -55,12 +55,16 @@ public class ShortLinkController {
 							schema = @Schema(implementation = ProblemDetail.class)))
 	})
 	public ResponseEntity<CreateShortLinkResponse> create(@RequestBody CreateShortLinkRequest request) {
-		ShortLink shortLink = shortLinkService.create(request.destinationUrl(), request.customAlias());
+		ShortLink shortLink = shortLinkService.create(
+				request.destinationUrl(),
+				request.customAlias(),
+				request.expiresAt());
 		CreateShortLinkResponse response = new CreateShortLinkResponse(
 				shortLink.shortCode(),
 				shortenerProperties.shortUrlFor(shortLink.shortCode()),
 				shortLink.destinationUrl(),
-				shortLink.createdAt());
+				shortLink.createdAt(),
+				shortLink.expiresAt());
 		return ResponseEntity.status(HttpStatus.CREATED).body(response);
 	}
 
@@ -72,7 +76,11 @@ public class ShortLinkController {
 			@Schema(description = "Optional case-sensitive Custom Alias (3 to 64 characters matching [a-zA-Z0-9_-])",
 					example = "my-custom-link",
 					requiredMode = Schema.RequiredMode.NOT_REQUIRED)
-			String customAlias) {
+			String customAlias,
+			@Schema(description = "Optional ISO-8601 UTC expiration timestamp strictly in the future; omit for a non-expiring Short Link",
+					example = "2027-01-01T00:00:00Z",
+					requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+			Instant expiresAt) {
 	}
 
 	public record CreateShortLinkResponse(
@@ -83,7 +91,9 @@ public class ShortLinkController {
 			@Schema(description = "Target Destination URL", example = "https://example.com/articles/url-shortener")
 			String destinationUrl,
 			@Schema(description = "UTC timestamp when the Short Link was created")
-			Instant createdAt) {
+			Instant createdAt,
+			@Schema(description = "Optional UTC timestamp when the Short Link expires, or null if non-expiring")
+			Instant expiresAt) {
 	}
 
 }

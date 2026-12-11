@@ -3,6 +3,8 @@ package com.gustavo_perini.url_shortener.web;
 import com.gustavo_perini.url_shortener.shortlink.CustomAliasAlreadyExistsException;
 import com.gustavo_perini.url_shortener.shortlink.InvalidCustomAliasException;
 import com.gustavo_perini.url_shortener.shortlink.InvalidDestinationUrlException;
+import com.gustavo_perini.url_shortener.shortlink.InvalidExpirationTimeException;
+import com.gustavo_perini.url_shortener.shortlink.ShortLinkExpiredException;
 import com.gustavo_perini.url_shortener.shortlink.ShortLinkNotFoundException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
@@ -27,6 +29,13 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 		return problem;
 	}
 
+	@ExceptionHandler(InvalidExpirationTimeException.class)
+	ProblemDetail handleInvalidExpirationTime(InvalidExpirationTimeException ex) {
+		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
+		problem.setTitle("Invalid Expiration Time");
+		return problem;
+	}
+
 	@ExceptionHandler(CustomAliasAlreadyExistsException.class)
 	ProblemDetail handleCustomAliasAlreadyExists(CustomAliasAlreadyExistsException ex) {
 		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
@@ -38,6 +47,13 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 	ProblemDetail handleShortLinkNotFound(ShortLinkNotFoundException ex) {
 		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
 		problem.setTitle("Short Link Not Found");
+		return problem;
+	}
+
+	@ExceptionHandler(ShortLinkExpiredException.class)
+	ProblemDetail handleShortLinkExpired(ShortLinkExpiredException ex) {
+		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.GONE, ex.getMessage());
+		problem.setTitle("Short Link Expired");
 		return problem;
 	}
 

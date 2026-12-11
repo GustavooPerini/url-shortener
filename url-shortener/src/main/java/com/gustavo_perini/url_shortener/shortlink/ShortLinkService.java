@@ -31,22 +31,26 @@ public class ShortLinkService {
 	}
 
 	@Transactional
-	public ShortLink create(String destinationUrl, String customAlias) {
+	public ShortLink create(String destinationUrl, String customAlias, Instant expiresAt) {
 		destinationUrlValidator.validate(destinationUrl);
 		Instant now = Instant.now(clock);
+		if (expiresAt != null && !expiresAt.isAfter(now)) {
+			throw new InvalidExpirationTimeException("Expiration time must be strictly in the future.");
+		}
 		if (customAlias != null) {
 			customAliasValidator.validate(customAlias);
-			return shortLinkRepository.insertIfAbsent(customAlias, destinationUrl, true, now)
+			return shortLinkRepository.insertIfAbsent(customAlias, destinationUrl, true, now, expiresAt)
 					.orElseThrow(() -> new CustomAliasAlreadyExistsException(customAlias));
 		}
-		return createWithGeneratedCode(destinationUrl, now);
+		return createWithGeneratedCode(destinationUrl, now, expiresAt);
 	}
 
-	private ShortLink createWithGeneratedCode(String destinationUrl, Instant now) {
+	private ShortLink createWithGeneratedCode(String destinationUrl, Instant now, Instant expiresAt) {
 		for (int attempt = 0; attempt < MAX_GENERATION_ATTEMPTS; attempt++) {
 			long sequenceId = shortLinkRepository.nextSequenceValue();
 			String shortCode = shortCodeCodec.encode(sequenceId);
-			Optional<ShortLink> created = shortLinkRepository.insertIfAbsent(shortCode, destinationUrl, false, now);
+			Optional<ShortLink> created = shortLinkRepository.insertIfAbsent(shortCode, destinationUrl, false, now,
+					expiresAt);
 			if (created.isPresent()) {
 				return created.get();
 			}
@@ -57,8 +61,12 @@ public class ShortLinkService {
 
 	@Transactional(readOnly = true)
 	public ShortLink resolveForRedirect(String shortCode) {
-		return shortLinkRepository.findByShortCode(shortCode)
+		ShortLink shortLink = shortLinkRepository.findByShortCode(shortCode)
 				.orElseThrow(() -> new ShortLinkNotFoundException(shortCode));
+		if (shortLink.isExpiredAt(Instant.now(clock))) {
+			throw new ShortLinkExpiredException(shortCode);
+		}
+		return shortLink;
 	}
 
 }

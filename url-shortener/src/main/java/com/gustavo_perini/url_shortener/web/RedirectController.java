@@ -49,6 +49,11 @@ public class RedirectController {
 					responseCode = "404",
 					description = "Short Link not found",
 					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+							schema = @Schema(implementation = ProblemDetail.class))),
+			@ApiResponse(
+					responseCode = "410",
+					description = "Short Link has expired",
+					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
 							schema = @Schema(implementation = ProblemDetail.class)))
 	})
 	public ResponseEntity<Void> redirect(
