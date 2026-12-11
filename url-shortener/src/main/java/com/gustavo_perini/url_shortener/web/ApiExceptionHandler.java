@@ -1,5 +1,7 @@
 package com.gustavo_perini.url_shortener.web;
 
+import com.gustavo_perini.url_shortener.shortlink.CustomAliasAlreadyExistsException;
+import com.gustavo_perini.url_shortener.shortlink.InvalidCustomAliasException;
 import com.gustavo_perini.url_shortener.shortlink.InvalidDestinationUrlException;
 import com.gustavo_perini.url_shortener.shortlink.ShortLinkNotFoundException;
 import org.springframework.http.HttpStatus;
@@ -15,6 +17,20 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 	ProblemDetail handleInvalidDestinationUrl(InvalidDestinationUrlException ex) {
 		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
 		problem.setTitle("Invalid Destination URL");
+		return problem;
+	}
+
+	@ExceptionHandler(InvalidCustomAliasException.class)
+	ProblemDetail handleInvalidCustomAlias(InvalidCustomAliasException ex) {
+		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
+		problem.setTitle("Invalid Custom Alias");
+		return problem;
+	}
+
+	@ExceptionHandler(CustomAliasAlreadyExistsException.class)
+	ProblemDetail handleCustomAliasAlreadyExists(CustomAliasAlreadyExistsException ex) {
+		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+		problem.setTitle("Custom Alias Already Exists");
 		return problem;
 	}
 

@@ -2,6 +2,7 @@ package com.gustavo_perini.url_shortener;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.gustavo_perini.url_shortener.shortlink.ShortCodeCodec;
 import java.net.http.HttpClient;
 import java.time.Instant;
 import java.util.Map;
@@ -31,6 +32,9 @@ class ShortLinkHttpIntegrationTest {
 
 	@Autowired
 	private MutableClock clock;
+
+	@Autowired
+	private ShortCodeCodec shortCodeCodec;
 
 	private RestTestClient restClient;
 
@@ -201,7 +205,7 @@ class ShortLinkHttpIntegrationTest {
 
 		Map<String, Object> postLinks = (Map<String, Object>) ((Map<String, Object>) paths.get("/api/v1/links")).get("post");
 		Map<String, Object> postResponses = (Map<String, Object>) postLinks.get("responses");
-		assertThat(postResponses).containsKeys("201", "400");
+		assertThat(postResponses).containsKeys("201", "400", "409");
 
 		Map<String, Object> getRedirect = (Map<String, Object>) ((Map<String, Object>) paths.get("/{shortCode}")).get("get");
 		Map<String, Object> redirectResponses = (Map<String, Object>) getRedirect.get("responses");
@@ -228,11 +232,214 @@ class ShortLinkHttpIntegrationTest {
 		assertThat(html).contains("Swagger UI");
 	}
 
+	@Test
+	void postLinksWithCustomAliasCreatesShortLinkAndRedirects() {
+		Instant fixedTime = Instant.parse("2026-06-02T09:30:00Z");
+		clock.setInstant(fixedTime);
+		String destinationUrl = "https://example.com/custom-alias-target";
+		String customAlias = "Launch_2026-v1";
+
+		Map<?, ?> body = createShortLink(destinationUrl, customAlias);
+
+		assertThat(body.get("shortCode")).isEqualTo(customAlias);
+		assertThat(body.get("shortUrl")).isEqualTo("https://sho.rt/" + customAlias);
+		assertThat(body.get("destinationUrl")).isEqualTo(destinationUrl);
+		assertThat(body.get("createdAt")).isEqualTo(fixedTime.toString());
+
+		restClient.get()
+				.uri("/{shortCode}", customAlias)
+				.exchange()
+				.expectStatus().isFound()
+				.expectHeader().valueEquals(HttpHeaders.LOCATION, destinationUrl)
+				.expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store");
+	}
+
+	@Test
+	void postLinksAcceptsCustomAliasAtMin3AndMax64LengthBoundaries() {
+		String minAlias = "a-1";
+		String maxAlias = "A".repeat(64);
+
+		Map<?, ?> minCreated = createShortLink("https://example.com/min-alias", minAlias);
+		Map<?, ?> maxCreated = createShortLink("https://example.com/max-alias", maxAlias);
+
+		assertThat(minCreated.get("shortCode")).isEqualTo(minAlias);
+		assertThat(maxCreated.get("shortCode")).isEqualTo(maxAlias);
+	}
+
+	@Test
+	void customAliasesAreCaseSensitiveForUniquenessAndRedirects() {
+		String upperTarget = "https://example.com/upper-case-alias";
+		String lowerTarget = "https://example.com/lower-case-alias";
+
+		Map<?, ?> upper = createShortLink(upperTarget, "MyLink");
+		Map<?, ?> lower = createShortLink(lowerTarget, "mylink");
+
+		assertThat(upper.get("shortCode")).isEqualTo("MyLink");
+		assertThat(lower.get("shortCode")).isEqualTo("mylink");
+
+		restClient.get()
+				.uri("/{shortCode}", "MyLink")
+				.exchange()
+				.expectStatus().isFound()
+				.expectHeader().valueEquals(HttpHeaders.LOCATION, upperTarget);
+
+		restClient.get()
+				.uri("/{shortCode}", "mylink")
+				.exchange()
+				.expectStatus().isFound()
+				.expectHeader().valueEquals(HttpHeaders.LOCATION, lowerTarget);
+
+		restClient.get()
+				.uri("/{shortCode}", "MYLINK")
+				.exchange()
+				.expectStatus().isNotFound()
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {
+			"",
+			"   ",
+			"ab",
+			"my alias",
+			"my/alias",
+			"my.alias",
+			"my@alias",
+			"café123",
+			"valid\n"
+	})
+	void postLinksRejectsInvalidCustomAliasSyntaxOrLengthWithProblemDetail(String invalidAlias) {
+		ProblemDetail problem = expectBadRequestProblem(
+				Map.of("destinationUrl", "https://example.com/valid", "customAlias", invalidAlias));
+
+		assertThat(problem.getStatus()).isEqualTo(400);
+		assertThat(problem.getTitle()).isEqualTo("Invalid Custom Alias");
+		assertThat(problem.getDetail()).isNotBlank();
+	}
+
+	@Test
+	void postLinksRejectsCustomAliasExceeding64CharactersWithProblemDetail() {
+		String tooLongAlias = "a".repeat(65);
+
+		ProblemDetail problem = expectBadRequestProblem(
+				Map.of("destinationUrl", "https://example.com/valid", "customAlias", tooLongAlias));
+
+		assertThat(problem.getStatus()).isEqualTo(400);
+		assertThat(problem.getTitle()).isEqualTo("Invalid Custom Alias");
+		assertThat(problem.getDetail()).isNotBlank();
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {
+			"api",
+			"API",
+			"actuator",
+			"Actuator",
+			"swagger-ui",
+			"Swagger-UI",
+			"v3",
+			"V3",
+			"favicon.ico",
+			"FAVICON.ICO",
+			"robots.txt",
+			"ROBOTS.TXT"
+	})
+	void postLinksRejectsReservedPathNamesAsCustomAliasWithProblemDetail(String reservedAlias) {
+		ProblemDetail problem = expectBadRequestProblem(
+				Map.of("destinationUrl", "https://example.com/valid", "customAlias", reservedAlias));
+
+		assertThat(problem.getStatus()).isEqualTo(400);
+		assertThat(problem.getTitle()).isEqualTo("Invalid Custom Alias");
+		assertThat(problem.getDetail()).containsIgnoringCase("reserved");
+	}
+
+	@Test
+	void postLinksReturns409ConflictProblemDetailWhenCustomAliasAlreadyExists() {
+		String originalDestination = "https://example.com/original-alias-owner";
+		createShortLink(originalDestination, "taken-alias");
+
+		ProblemDetail problem = expectConflictProblem(
+				Map.of("destinationUrl", "https://example.com/second-caller", "customAlias", "taken-alias"));
+
+		assertThat(problem.getStatus()).isEqualTo(409);
+		assertThat(problem.getTitle()).isEqualTo("Custom Alias Already Exists");
+		assertThat(problem.getDetail()).contains("taken-alias");
+
+		restClient.get()
+				.uri("/{shortCode}", "taken-alias")
+				.exchange()
+				.expectStatus().isFound()
+				.expectHeader().valueEquals(HttpHeaders.LOCATION, originalDestination);
+	}
+
+	@Test
+	void postLinksReturns409ConflictWhenCustomAliasMatchesExistingAutoGeneratedShortCode() {
+		String originalDestination = "https://example.com/auto-generated-owner";
+		String generatedCode = (String) createShortLink(originalDestination).get("shortCode");
+
+		ProblemDetail problem = expectConflictProblem(
+				Map.of("destinationUrl", "https://example.com/hijack-attempt", "customAlias", generatedCode));
+
+		assertThat(problem.getStatus()).isEqualTo(409);
+		assertThat(problem.getTitle()).isEqualTo("Custom Alias Already Exists");
+		assertThat(problem.getDetail()).contains(generatedCode);
+	}
+
+	@Test
+	void autoGeneratedShortCodeAdvancesSequenceAndRetriesWhenCollidingWithClaimedCustomAliases() {
+		String baselineCode = (String) createShortLink("https://example.com/baseline").get("shortCode");
+		long baselineSequence = shortCodeCodec.decode(baselineCode);
+		String nextCode1 = shortCodeCodec.encode(baselineSequence + 1);
+		String nextCode2 = shortCodeCodec.encode(baselineSequence + 2);
+		String expectedCodeAfterRetries = shortCodeCodec.encode(baselineSequence + 3);
+
+		String firstClaimedDestination = "https://example.com/claimed-first-upcoming";
+		String secondClaimedDestination = "https://example.com/claimed-second-upcoming";
+		String autoDestination = "https://example.com/auto-after-collision";
+
+		createShortLink(firstClaimedDestination, nextCode1);
+		createShortLink(secondClaimedDestination, nextCode2);
+
+		Map<?, ?> generatedAfterCollision = createShortLink(autoDestination);
+		String generatedCode = (String) generatedAfterCollision.get("shortCode");
+
+		assertThat(generatedCode)
+				.matches("^[a-zA-Z0-9]{7}$")
+				.isNotEqualTo(nextCode1)
+				.isNotEqualTo(nextCode2)
+				.isEqualTo(expectedCodeAfterRetries);
+
+		restClient.get()
+				.uri("/{shortCode}", nextCode1)
+				.exchange()
+				.expectStatus().isFound()
+				.expectHeader().valueEquals(HttpHeaders.LOCATION, firstClaimedDestination);
+
+		restClient.get()
+				.uri("/{shortCode}", nextCode2)
+				.exchange()
+				.expectStatus().isFound()
+				.expectHeader().valueEquals(HttpHeaders.LOCATION, secondClaimedDestination);
+
+		restClient.get()
+				.uri("/{shortCode}", generatedCode)
+				.exchange()
+				.expectStatus().isFound()
+				.expectHeader().valueEquals(HttpHeaders.LOCATION, autoDestination);
+	}
+
 	private Map<?, ?> createShortLink(String destinationUrl) {
+		return createShortLink(destinationUrl, null);
+	}
+
+	private Map<?, ?> createShortLink(String destinationUrl, String customAlias) {
+		Map<String, Object> payload = customAlias == null
+				? Map.of("destinationUrl", destinationUrl)
+				: Map.of("destinationUrl", destinationUrl, "customAlias", customAlias);
 		Map<?, ?> body = restClient.post()
 				.uri("/api/v1/links")
 				.contentType(MediaType.APPLICATION_JSON)
-				.body(Map.of("destinationUrl", destinationUrl))
+				.body(payload)
 				.exchange()
 				.expectStatus().isCreated()
 				.expectBody(Map.class)
@@ -249,6 +456,21 @@ class ShortLinkHttpIntegrationTest {
 				.body(requestBody)
 				.exchange()
 				.expectStatus().isBadRequest()
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+				.expectBody(ProblemDetail.class)
+				.returnResult()
+				.getResponseBody();
+		assertThat(problem).isNotNull();
+		return problem;
+	}
+
+	private ProblemDetail expectConflictProblem(Object requestBody) {
+		ProblemDetail problem = restClient.post()
+				.uri("/api/v1/links")
+				.contentType(MediaType.APPLICATION_JSON)
+				.body(requestBody)
+				.exchange()
+				.expectStatus().isEqualTo(409)
 				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
 				.expectBody(ProblemDetail.class)
 				.returnResult()

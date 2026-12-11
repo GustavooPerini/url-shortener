@@ -24,22 +24,25 @@ public class ShortLinkRepository {
 				.single();
 	}
 
-	public ShortLink insert(String shortCode, String destinationUrl, Instant createdAt) {
+	public Optional<ShortLink> insertIfAbsent(String shortCode, String destinationUrl, boolean customAlias,
+			Instant createdAt) {
 		return jdbcClient.sql("""
-				INSERT INTO short_links (short_code, destination_url, created_at)
-				VALUES (:shortCode, :destinationUrl, :createdAt)
-				RETURNING id, short_code, destination_url, created_at
+				INSERT INTO short_links (short_code, destination_url, is_custom_alias, created_at)
+				VALUES (:shortCode, :destinationUrl, :customAlias, :createdAt)
+				ON CONFLICT (short_code) DO NOTHING
+				RETURNING id, short_code, destination_url, is_custom_alias, created_at
 				""")
 				.param("shortCode", shortCode)
 				.param("destinationUrl", destinationUrl)
+				.param("customAlias", customAlias)
 				.param("createdAt", OffsetDateTime.ofInstant(createdAt, ZoneOffset.UTC))
 				.query(ShortLinkRepository::mapRow)
-				.single();
+				.optional();
 	}
 
 	public Optional<ShortLink> findByShortCode(String shortCode) {
 		return jdbcClient.sql("""
-				SELECT id, short_code, destination_url, created_at
+				SELECT id, short_code, destination_url, is_custom_alias, created_at
 				FROM short_links
 				WHERE short_code = :shortCode
 				""")
@@ -54,6 +57,7 @@ public class ShortLinkRepository {
 				rs.getLong("id"),
 				rs.getString("short_code"),
 				rs.getString("destination_url"),
+				rs.getBoolean("is_custom_alias"),
 				createdAt.toInstant());
 	}
 

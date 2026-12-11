@@ -36,7 +36,7 @@ public class ShortLinkController {
 	@PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
 	@Operation(
 			summary = "Create a Short Link",
-			description = "Creates a new distinct Short Link with an obfuscated 7-character Base62 Short Code for the given Destination URL.")
+			description = "Creates a new distinct Short Link with an obfuscated 7-character Base62 Short Code or an optional Custom Alias for the given Destination URL.")
 	@ApiResponses({
 			@ApiResponse(
 					responseCode = "201",
@@ -45,12 +45,17 @@ public class ShortLinkController {
 							schema = @Schema(implementation = CreateShortLinkResponse.class))),
 			@ApiResponse(
 					responseCode = "400",
-					description = "Invalid Destination URL",
+					description = "Invalid Destination URL or Custom Alias",
+					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+							schema = @Schema(implementation = ProblemDetail.class))),
+			@ApiResponse(
+					responseCode = "409",
+					description = "Custom Alias is already in use",
 					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
 							schema = @Schema(implementation = ProblemDetail.class)))
 	})
 	public ResponseEntity<CreateShortLinkResponse> create(@RequestBody CreateShortLinkRequest request) {
-		ShortLink shortLink = shortLinkService.create(request.destinationUrl());
+		ShortLink shortLink = shortLinkService.create(request.destinationUrl(), request.customAlias());
 		CreateShortLinkResponse response = new CreateShortLinkResponse(
 				shortLink.shortCode(),
 				shortenerProperties.shortUrlFor(shortLink.shortCode()),
@@ -63,11 +68,15 @@ public class ShortLinkController {
 			@Schema(description = "Target http or https URL to shorten (max 2048 characters)",
 					example = "https://example.com/articles/url-shortener",
 					requiredMode = Schema.RequiredMode.REQUIRED)
-			String destinationUrl) {
+			String destinationUrl,
+			@Schema(description = "Optional case-sensitive Custom Alias (3 to 64 characters matching [a-zA-Z0-9_-])",
+					example = "my-custom-link",
+					requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+			String customAlias) {
 	}
 
 	public record CreateShortLinkResponse(
-			@Schema(description = "Generated 7-character Base62 Short Code", example = "vINN7By")
+			@Schema(description = "Generated 7-character Base62 Short Code or requested Custom Alias", example = "vINN7By")
 			String shortCode,
 			@Schema(description = "Full redirectable URL for the Short Link", example = "http://localhost:8080/vINN7By")
 			String shortUrl,
