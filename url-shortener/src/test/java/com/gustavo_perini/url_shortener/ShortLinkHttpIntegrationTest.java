@@ -650,8 +650,13 @@ class ShortLinkHttpIntegrationTest {
 	void getLinkMetadataReturns404ProblemDetailForUnknownAndWrongCaseShortCodes() {
 		createShortLink("https://example.com/case-meta", "CaseMeta");
 
-		ProblemDetail unknown = restClient.get()
-				.uri("/api/v1/links/{shortCode}", "NoSuchMeta1")
+		assertMetadataNotFound("NoSuchMeta1");
+		assertMetadataNotFound("casemeta");
+	}
+
+	private void assertMetadataNotFound(String shortCode) {
+		ProblemDetail problem = restClient.get()
+				.uri("/api/v1/links/{shortCode}", shortCode)
 				.exchange()
 				.expectStatus().isNotFound()
 				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
@@ -659,24 +664,10 @@ class ShortLinkHttpIntegrationTest {
 				.returnResult()
 				.getResponseBody();
 
-		assertThat(unknown).isNotNull();
-		assertThat(unknown.getStatus()).isEqualTo(404);
-		assertThat(unknown.getTitle()).isEqualTo("Short Link Not Found");
-		assertThat(unknown.getDetail()).contains("NoSuchMeta1");
-
-		ProblemDetail wrongCase = restClient.get()
-				.uri("/api/v1/links/{shortCode}", "casemeta")
-				.exchange()
-				.expectStatus().isNotFound()
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
-				.expectBody(ProblemDetail.class)
-				.returnResult()
-				.getResponseBody();
-
-		assertThat(wrongCase).isNotNull();
-		assertThat(wrongCase.getStatus()).isEqualTo(404);
-		assertThat(wrongCase.getTitle()).isEqualTo("Short Link Not Found");
-		assertThat(wrongCase.getDetail()).contains("casemeta");
+		assertThat(problem).isNotNull();
+		assertThat(problem.getStatus()).isEqualTo(404);
+		assertThat(problem.getTitle()).isEqualTo("Short Link Not Found");
+		assertThat(problem.getDetail()).contains(shortCode);
 	}
 
 	private Map<?, ?> getLinkMetadata(String shortCode) {

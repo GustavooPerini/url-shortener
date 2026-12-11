@@ -63,8 +63,7 @@ public class ShortLinkService {
 
 	@Transactional(readOnly = true)
 	public ShortLink resolveForRedirect(String shortCode) {
-		ShortLink shortLink = shortLinkRepository.findByShortCode(shortCode)
-				.orElseThrow(() -> new ShortLinkNotFoundException(shortCode));
+		ShortLink shortLink = findShortLinkOrThrow(shortCode);
 		if (shortLink.isExpiredAt(Instant.now(clock))) {
 			throw new ShortLinkExpiredException(shortCode);
 		}
@@ -73,9 +72,13 @@ public class ShortLinkService {
 
 	@Transactional(readOnly = true)
 	public ShortLinkMetadata getMetadata(String shortCode) {
-		ShortLink shortLink = shortLinkRepository.findByShortCode(shortCode)
-				.orElseThrow(() -> new ShortLinkNotFoundException(shortCode));
+		ShortLink shortLink = findShortLinkOrThrow(shortCode);
 		return new ShortLinkMetadata(shortLink, shortLink.statusAt(Instant.now(clock)));
+	}
+
+	private ShortLink findShortLinkOrThrow(String shortCode) {
+		return shortLinkRepository.findByShortCode(shortCode)
+				.orElseThrow(() -> new ShortLinkNotFoundException(shortCode));
 	}
 
 }
