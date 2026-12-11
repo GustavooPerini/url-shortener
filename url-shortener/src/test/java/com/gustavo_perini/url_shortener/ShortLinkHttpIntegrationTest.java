@@ -447,7 +447,8 @@ class ShortLinkHttpIntegrationTest {
 	@ParameterizedTest
 	@ValueSource(strings = {
 			"2026-07-01T09:59:59Z",
-			"2026-07-01T10:00:00Z"
+			"2026-07-01T10:00:00Z",
+			"2026-07-01T10:00:00.000000100Z"
 	})
 	void postLinksRejectsPastOrCurrentExpiresAtWith400ProblemDetail(String nonFutureExpiresAt) {
 		clock.setInstant(Instant.parse("2026-07-01T10:00:00Z"));
@@ -490,31 +491,13 @@ class ShortLinkHttpIntegrationTest {
 				.expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store");
 
 		clock.setInstant(expiresAt);
-		ProblemDetail atExpiry = restClient.get()
-				.uri("/{shortCode}", shortCode)
-				.exchange()
-				.expectStatus().isEqualTo(HttpStatus.GONE)
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
-				.expectBody(ProblemDetail.class)
-				.returnResult()
-				.getResponseBody();
-
-		assertThat(atExpiry).isNotNull();
+		ProblemDetail atExpiry = expectGoneProblem(shortCode);
 		assertThat(atExpiry.getStatus()).isEqualTo(410);
 		assertThat(atExpiry.getTitle()).isEqualTo("Short Link Expired");
 		assertThat(atExpiry.getDetail()).contains(shortCode);
 
 		clock.setInstant(expiresAt.plusSeconds(3600));
-		ProblemDetail afterExpiry = restClient.get()
-				.uri("/{shortCode}", shortCode)
-				.exchange()
-				.expectStatus().isEqualTo(HttpStatus.GONE)
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
-				.expectBody(ProblemDetail.class)
-				.returnResult()
-				.getResponseBody();
-
-		assertThat(afterExpiry).isNotNull();
+		ProblemDetail afterExpiry = expectGoneProblem(shortCode);
 		assertThat(afterExpiry.getStatus()).isEqualTo(410);
 		assertThat(afterExpiry.getTitle()).isEqualTo("Short Link Expired");
 		assertThat(afterExpiry.getDetail()).contains(shortCode);
@@ -556,11 +539,7 @@ class ShortLinkHttpIntegrationTest {
 				.expectHeader().valueEquals(HttpHeaders.LOCATION, originalDestination);
 
 		clock.setInstant(expiresAt.plusSeconds(60));
-		restClient.get()
-				.uri("/{shortCode}", alias)
-				.exchange()
-				.expectStatus().isEqualTo(HttpStatus.GONE)
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON);
+		expectGoneProblem(alias);
 
 		ProblemDetail conflict = expectConflictProblem(Map.of(
 				"destinationUrl", "https://example.com/hijacked-promo",
@@ -571,11 +550,7 @@ class ShortLinkHttpIntegrationTest {
 		assertThat(conflict.getTitle()).isEqualTo("Custom Alias Already Exists");
 		assertThat(conflict.getDetail()).contains(alias);
 
-		restClient.get()
-				.uri("/{shortCode}", alias)
-				.exchange()
-				.expectStatus().isEqualTo(HttpStatus.GONE)
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON);
+		expectGoneProblem(alias);
 	}
 
 	@Test
@@ -588,11 +563,7 @@ class ShortLinkHttpIntegrationTest {
 				.get("shortCode");
 
 		clock.setInstant(expiresAt);
-		restClient.get()
-				.uri("/{shortCode}", shortCode)
-				.exchange()
-				.expectStatus().isEqualTo(HttpStatus.GONE)
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON);
+		expectGoneProblem(shortCode);
 
 		ProblemDetail conflict = expectConflictProblem(Map.of(
 				"destinationUrl", "https://example.com/reclaim-auto-code",
@@ -602,11 +573,7 @@ class ShortLinkHttpIntegrationTest {
 		assertThat(conflict.getTitle()).isEqualTo("Custom Alias Already Exists");
 		assertThat(conflict.getDetail()).contains(shortCode);
 
-		restClient.get()
-				.uri("/{shortCode}", shortCode)
-				.exchange()
-				.expectStatus().isEqualTo(HttpStatus.GONE)
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON);
+		expectGoneProblem(shortCode);
 	}
 
 	private Map<?, ?> createShortLink(String destinationUrl) {
@@ -645,6 +612,19 @@ class ShortLinkHttpIntegrationTest {
 
 	private ProblemDetail expectConflictProblem(Object requestBody) {
 		return expectProblem(requestBody, HttpStatus.CONFLICT);
+	}
+
+	private ProblemDetail expectGoneProblem(String shortCode) {
+		ProblemDetail problem = restClient.get()
+				.uri("/{shortCode}", shortCode)
+				.exchange()
+				.expectStatus().isEqualTo(HttpStatus.GONE)
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+				.expectBody(ProblemDetail.class)
+				.returnResult()
+				.getResponseBody();
+		assertThat(problem).isNotNull();
+		return problem;
 	}
 
 	private ProblemDetail expectProblem(Object requestBody, HttpStatus expectedStatus) {

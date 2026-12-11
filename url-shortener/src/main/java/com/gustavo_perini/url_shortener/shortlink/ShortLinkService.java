@@ -2,6 +2,7 @@ package com.gustavo_perini.url_shortener.shortlink;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,15 +35,16 @@ public class ShortLinkService {
 	public ShortLink create(String destinationUrl, String customAlias, Instant expiresAt) {
 		destinationUrlValidator.validate(destinationUrl);
 		Instant now = Instant.now(clock);
-		if (expiresAt != null && !expiresAt.isAfter(now)) {
+		Instant normalizedExpiresAt = expiresAt == null ? null : expiresAt.truncatedTo(ChronoUnit.MICROS);
+		if (normalizedExpiresAt != null && !normalizedExpiresAt.isAfter(now)) {
 			throw new InvalidExpirationTimeException("Expiration time must be strictly in the future.");
 		}
 		if (customAlias != null) {
 			customAliasValidator.validate(customAlias);
-			return shortLinkRepository.insertIfAbsent(customAlias, destinationUrl, true, now, expiresAt)
+			return shortLinkRepository.insertIfAbsent(customAlias, destinationUrl, true, now, normalizedExpiresAt)
 					.orElseThrow(() -> new CustomAliasAlreadyExistsException(customAlias));
 		}
-		return createWithGeneratedCode(destinationUrl, now, expiresAt);
+		return createWithGeneratedCode(destinationUrl, now, normalizedExpiresAt);
 	}
 
 	private ShortLink createWithGeneratedCode(String destinationUrl, Instant now, Instant expiresAt) {

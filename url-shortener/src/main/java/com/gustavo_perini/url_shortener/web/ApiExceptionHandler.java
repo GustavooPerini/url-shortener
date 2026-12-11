@@ -17,43 +17,37 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
 	@ExceptionHandler(InvalidDestinationUrlException.class)
 	ProblemDetail handleInvalidDestinationUrl(InvalidDestinationUrlException ex) {
-		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
-		problem.setTitle("Invalid Destination URL");
-		return problem;
+		return problemDetail(HttpStatus.BAD_REQUEST, "Invalid Destination URL", ex.getMessage());
 	}
 
 	@ExceptionHandler(InvalidCustomAliasException.class)
 	ProblemDetail handleInvalidCustomAlias(InvalidCustomAliasException ex) {
-		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
-		problem.setTitle("Invalid Custom Alias");
-		return problem;
+		return problemDetail(HttpStatus.BAD_REQUEST, "Invalid Custom Alias", ex.getMessage());
 	}
 
 	@ExceptionHandler(InvalidExpirationTimeException.class)
 	ProblemDetail handleInvalidExpirationTime(InvalidExpirationTimeException ex) {
-		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
-		problem.setTitle("Invalid Expiration Time");
-		return problem;
+		return problemDetail(HttpStatus.BAD_REQUEST, "Invalid Expiration Time", ex.getMessage());
 	}
 
 	@ExceptionHandler(CustomAliasAlreadyExistsException.class)
 	ProblemDetail handleCustomAliasAlreadyExists(CustomAliasAlreadyExistsException ex) {
-		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
-		problem.setTitle("Custom Alias Already Exists");
-		return problem;
+		return problemDetail(HttpStatus.CONFLICT, "Custom Alias Already Exists", ex.getMessage());
 	}
 
 	@ExceptionHandler(ShortLinkNotFoundException.class)
 	ProblemDetail handleShortLinkNotFound(ShortLinkNotFoundException ex) {
-		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
-		problem.setTitle("Short Link Not Found");
-		return problem;
+		return problemDetail(HttpStatus.NOT_FOUND, "Short Link Not Found", ex.getMessage());
 	}
 
 	@ExceptionHandler(ShortLinkExpiredException.class)
 	ProblemDetail handleShortLinkExpired(ShortLinkExpiredException ex) {
-		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.GONE, ex.getMessage());
-		problem.setTitle("Short Link Expired");
+		return problemDetail(HttpStatus.GONE, "Short Link Expired", ex.getMessage());
+	}
+
+	private static ProblemDetail problemDetail(HttpStatus status, String title, String detail) {
+		ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
+		problem.setTitle(title);
 		return problem;
 	}
 
