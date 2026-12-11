@@ -2,14 +2,12 @@ package com.gustavo_perini.url_shortener;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.gustavo_perini.url_shortener.shortlink.RedisShortLinkCache;
 import com.gustavo_perini.url_shortener.shortlink.ShortCodeCodec;
-import java.net.http.HttpClient;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,13 +16,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.test.web.servlet.client.RestTestClient;
 
 @Import({ TestcontainersConfiguration.class, TestClockConfiguration.class })
 @SpringBootTest(
@@ -32,8 +26,6 @@ import org.springframework.test.web.servlet.client.RestTestClient;
 		properties = "app.shortener.base-url=https://sho.rt"
 )
 class ShortLinkRedirectCacheHttpIntegrationTest {
-
-	private static final String CACHE_KEY_PREFIX = "short-link:";
 
 	@LocalServerPort
 	private int port;
@@ -50,32 +42,22 @@ class ShortLinkRedirectCacheHttpIntegrationTest {
 	@Autowired
 	private ShortCodeCodec shortCodeCodec;
 
-	private RestTestClient restClient;
+	private ShortLinkHttpTestClient client;
 
 	@BeforeEach
 	void setUp() {
 		clock.setInstant(TestClockConfiguration.DEFAULT_INSTANT);
-		HttpClient noRedirectClient = HttpClient.newBuilder()
-				.followRedirects(HttpClient.Redirect.NEVER)
-				.build();
-		restClient = RestTestClient.bindToServer(new JdkClientHttpRequestFactory(noRedirectClient))
-				.baseUrl("http://localhost:" + port)
-				.build();
+		client = new ShortLinkHttpTestClient(port);
 	}
 
 	@Test
 	void activeNonExpiringShortLinkIsCachedWith24HourTtlAndServedFromRedisOnHit() {
 		String destinationUrl = "https://example.com/cached-non-expiring";
-		String shortCode = (String) createShortLink(destinationUrl, null, null).get("shortCode");
+		String shortCode = (String) client.createShortLink(destinationUrl, null, null).get("shortCode");
 
-		restClient.get()
-				.uri("/{shortCode}", shortCode)
-				.exchange()
-				.expectStatus().isFound()
-				.expectHeader().valueEquals(HttpHeaders.LOCATION, destinationUrl)
-				.expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store");
+		client.expectRedirect(shortCode, destinationUrl);
 
-		Long ttlSeconds = redisTemplate.getExpire(CACHE_KEY_PREFIX + shortCode, TimeUnit.SECONDS);
+		Long ttlSeconds = redisTemplate.getExpire(RedisShortLinkCache.KEY_PREFIX + shortCode, TimeUnit.SECONDS);
 		assertThat(ttlSeconds)
 				.isNotNull()
 				.isGreaterThan(Duration.ofHours(23).plusMinutes(59).toSeconds())
@@ -87,12 +69,7 @@ class ShortLinkRedirectCacheHttpIntegrationTest {
 				.update();
 		assertThat(deleted).isEqualTo(1);
 
-		restClient.get()
-				.uri("/{shortCode}", shortCode)
-				.exchange()
-				.expectStatus().isFound()
-				.expectHeader().valueEquals(HttpHeaders.LOCATION, destinationUrl)
-				.expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store");
+		client.expectRedirect(shortCode, destinationUrl);
 	}
 
 	@Test
@@ -100,30 +77,24 @@ class ShortLinkRedirectCacheHttpIntegrationTest {
 		Instant now = Instant.parse("2026-11-01T10:00:00Z");
 		clock.setInstant(now);
 
-		String shortLivedCode = (String) createShortLink(
+		String shortLivedCode = (String) client.createShortLink(
 				"https://example.com/short-lived", null, now.plus(Duration.ofMinutes(5))).get("shortCode");
-		String longLivedCode = (String) createShortLink(
+		String longLivedCode = (String) client.createShortLink(
 				"https://example.com/long-lived", null, now.plus(Duration.ofHours(48))).get("shortCode");
 
-		restClient.get()
-				.uri("/{shortCode}", shortLivedCode)
-				.exchange()
-				.expectStatus().isFound()
-				.expectHeader().valueEquals(HttpHeaders.LOCATION, "https://example.com/short-lived");
+		client.expectRedirect(shortLivedCode, "https://example.com/short-lived");
 
-		Long shortLivedTtlSeconds = redisTemplate.getExpire(CACHE_KEY_PREFIX + shortLivedCode, TimeUnit.SECONDS);
+		Long shortLivedTtlSeconds = redisTemplate.getExpire(RedisShortLinkCache.KEY_PREFIX + shortLivedCode,
+				TimeUnit.SECONDS);
 		assertThat(shortLivedTtlSeconds)
 				.isNotNull()
 				.isGreaterThan(Duration.ofMinutes(4).plusSeconds(50).toSeconds())
 				.isLessThanOrEqualTo(Duration.ofMinutes(5).toSeconds());
 
-		restClient.get()
-				.uri("/{shortCode}", longLivedCode)
-				.exchange()
-				.expectStatus().isFound()
-				.expectHeader().valueEquals(HttpHeaders.LOCATION, "https://example.com/long-lived");
+		client.expectRedirect(longLivedCode, "https://example.com/long-lived");
 
-		Long longLivedTtlSeconds = redisTemplate.getExpire(CACHE_KEY_PREFIX + longLivedCode, TimeUnit.SECONDS);
+		Long longLivedTtlSeconds = redisTemplate.getExpire(RedisShortLinkCache.KEY_PREFIX + longLivedCode,
+				TimeUnit.SECONDS);
 		assertThat(longLivedTtlSeconds)
 				.isNotNull()
 				.isGreaterThan(Duration.ofHours(23).plusMinutes(59).toSeconds())
@@ -137,31 +108,23 @@ class ShortLinkRedirectCacheHttpIntegrationTest {
 		clock.setInstant(createdAt);
 		String destinationUrl = "https://example.com/cached-then-expired";
 
-		String shortCode = (String) createShortLink(destinationUrl, null, expiresAt).get("shortCode");
+		String shortCode = (String) client.createShortLink(destinationUrl, null, expiresAt).get("shortCode");
 
 		// Warm Redis cache while active.
-		restClient.get()
-				.uri("/{shortCode}", shortCode)
-				.exchange()
-				.expectStatus().isFound()
-				.expectHeader().valueEquals(HttpHeaders.LOCATION, destinationUrl);
+		client.expectRedirect(shortCode, destinationUrl);
 
 		// Verify hit right before expiry still redirects.
 		clock.setInstant(expiresAt.minusMillis(1));
-		restClient.get()
-				.uri("/{shortCode}", shortCode)
-				.exchange()
-				.expectStatus().isFound()
-				.expectHeader().valueEquals(HttpHeaders.LOCATION, destinationUrl);
+		client.expectRedirect(shortCode, destinationUrl);
 
 		// Advance Clock to expiresAt while the active entry is still alive in Redis wall-clock time.
 		clock.setInstant(expiresAt);
-		ProblemDetail problem = expectProblem(shortCode, HttpStatus.GONE);
+		ProblemDetail problem = client.expectRedirectProblem(shortCode, HttpStatus.GONE);
 		assertThat(problem.getStatus()).isEqualTo(410);
 		assertThat(problem.getTitle()).isEqualTo("Short Link Expired");
 		assertThat(problem.getDetail()).contains(shortCode);
 
-		Long negativeTtlSeconds = redisTemplate.getExpire(CACHE_KEY_PREFIX + shortCode, TimeUnit.SECONDS);
+		Long negativeTtlSeconds = redisTemplate.getExpire(RedisShortLinkCache.KEY_PREFIX + shortCode, TimeUnit.SECONDS);
 		assertThat(negativeTtlSeconds)
 				.isNotNull()
 				.isGreaterThan(50L)
@@ -172,11 +135,11 @@ class ShortLinkRedirectCacheHttpIntegrationTest {
 	void unknownShortCodeIsNegativelyCachedFor60SecondsWithoutHittingPostgres() {
 		String unknownCode = "NoSuchNeg404";
 
-		ProblemDetail first = expectProblem(unknownCode, HttpStatus.NOT_FOUND);
+		ProblemDetail first = client.expectRedirectProblem(unknownCode, HttpStatus.NOT_FOUND);
 		assertThat(first.getStatus()).isEqualTo(404);
 		assertThat(first.getTitle()).isEqualTo("Short Link Not Found");
 
-		Long ttlSeconds = redisTemplate.getExpire(CACHE_KEY_PREFIX + unknownCode, TimeUnit.SECONDS);
+		Long ttlSeconds = redisTemplate.getExpire(RedisShortLinkCache.KEY_PREFIX + unknownCode, TimeUnit.SECONDS);
 		assertThat(ttlSeconds)
 				.isNotNull()
 				.isGreaterThan(50L)
@@ -192,7 +155,7 @@ class ShortLinkRedirectCacheHttpIntegrationTest {
 				.param("createdAt", OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC))
 				.update();
 
-		ProblemDetail cached = expectProblem(unknownCode, HttpStatus.NOT_FOUND);
+		ProblemDetail cached = client.expectRedirectProblem(unknownCode, HttpStatus.NOT_FOUND);
 		assertThat(cached.getStatus()).isEqualTo(404);
 		assertThat(cached.getTitle()).isEqualTo("Short Link Not Found");
 	}
@@ -203,15 +166,15 @@ class ShortLinkRedirectCacheHttpIntegrationTest {
 		Instant expiresAt = createdAt.plus(Duration.ofMinutes(10));
 		clock.setInstant(createdAt);
 
-		String shortCode = (String) createShortLink("https://example.com/expired-neg-cache", null, expiresAt)
+		String shortCode = (String) client.createShortLink("https://example.com/expired-neg-cache", null, expiresAt)
 				.get("shortCode");
 
 		clock.setInstant(expiresAt.plusSeconds(1));
-		ProblemDetail first = expectProblem(shortCode, HttpStatus.GONE);
+		ProblemDetail first = client.expectRedirectProblem(shortCode, HttpStatus.GONE);
 		assertThat(first.getStatus()).isEqualTo(410);
 		assertThat(first.getTitle()).isEqualTo("Short Link Expired");
 
-		Long ttlSeconds = redisTemplate.getExpire(CACHE_KEY_PREFIX + shortCode, TimeUnit.SECONDS);
+		Long ttlSeconds = redisTemplate.getExpire(RedisShortLinkCache.KEY_PREFIX + shortCode, TimeUnit.SECONDS);
 		assertThat(ttlSeconds)
 				.isNotNull()
 				.isGreaterThan(50L)
@@ -223,7 +186,7 @@ class ShortLinkRedirectCacheHttpIntegrationTest {
 				.update();
 		assertThat(deleted).isEqualTo(1);
 
-		ProblemDetail cached = expectProblem(shortCode, HttpStatus.GONE);
+		ProblemDetail cached = client.expectRedirectProblem(shortCode, HttpStatus.GONE);
 		assertThat(cached.getStatus()).isEqualTo(410);
 		assertThat(cached.getTitle()).isEqualTo("Short Link Expired");
 	}
@@ -233,73 +196,28 @@ class ShortLinkRedirectCacheHttpIntegrationTest {
 		String alias = "claimed-after-404";
 		String destinationUrl = "https://example.com/freshly-claimed-alias";
 
-		expectProblem(alias, HttpStatus.NOT_FOUND);
-		assertThat(redisTemplate.hasKey(CACHE_KEY_PREFIX + alias)).isTrue();
+		client.expectRedirectProblem(alias, HttpStatus.NOT_FOUND);
+		assertThat(redisTemplate.hasKey(RedisShortLinkCache.KEY_PREFIX + alias)).isTrue();
 
-		createShortLink(destinationUrl, alias, null);
+		client.createShortLink(destinationUrl, alias, null);
 
-		restClient.get()
-				.uri("/{shortCode}", alias)
-				.exchange()
-				.expectStatus().isFound()
-				.expectHeader().valueEquals(HttpHeaders.LOCATION, destinationUrl)
-				.expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store");
+		client.expectRedirect(alias, destinationUrl);
 	}
 
 	@Test
 	void creatingAutoGeneratedShortLinkEvictsNegativelyCached404Entry() {
-		String baselineCode = (String) createShortLink("https://example.com/baseline-evict", null, null)
+		String baselineCode = (String) client.createShortLink("https://example.com/baseline-evict", null, null)
 				.get("shortCode");
 		String upcomingCode = shortCodeCodec.encode(shortCodeCodec.decode(baselineCode) + 1);
 		String destinationUrl = "https://example.com/auto-generated-after-probe";
 
-		expectProblem(upcomingCode, HttpStatus.NOT_FOUND);
-		assertThat(redisTemplate.hasKey(CACHE_KEY_PREFIX + upcomingCode)).isTrue();
+		client.expectRedirectProblem(upcomingCode, HttpStatus.NOT_FOUND);
+		assertThat(redisTemplate.hasKey(RedisShortLinkCache.KEY_PREFIX + upcomingCode)).isTrue();
 
-		String createdCode = (String) createShortLink(destinationUrl, null, null).get("shortCode");
+		String createdCode = (String) client.createShortLink(destinationUrl, null, null).get("shortCode");
 		assertThat(createdCode).isEqualTo(upcomingCode);
 
-		restClient.get()
-				.uri("/{shortCode}", createdCode)
-				.exchange()
-				.expectStatus().isFound()
-				.expectHeader().valueEquals(HttpHeaders.LOCATION, destinationUrl)
-				.expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store");
-	}
-
-	private ProblemDetail expectProblem(String shortCode, HttpStatus expectedStatus) {
-		ProblemDetail problem = restClient.get()
-				.uri("/{shortCode}", shortCode)
-				.exchange()
-				.expectStatus().isEqualTo(expectedStatus.value())
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
-				.expectBody(ProblemDetail.class)
-				.returnResult()
-				.getResponseBody();
-		assertThat(problem).isNotNull();
-		return problem;
-	}
-
-	private Map<?, ?> createShortLink(String destinationUrl, String customAlias, Instant expiresAt) {
-		LinkedHashMap<String, Object> payload = new LinkedHashMap<>();
-		payload.put("destinationUrl", destinationUrl);
-		if (customAlias != null) {
-			payload.put("customAlias", customAlias);
-		}
-		if (expiresAt != null) {
-			payload.put("expiresAt", expiresAt.toString());
-		}
-		Map<?, ?> body = restClient.post()
-				.uri("/api/v1/links")
-				.contentType(MediaType.APPLICATION_JSON)
-				.body(payload)
-				.exchange()
-				.expectStatus().isCreated()
-				.expectBody(Map.class)
-				.returnResult()
-				.getResponseBody();
-		assertThat(body).isNotNull();
-		return body;
+		client.expectRedirect(createdCode, destinationUrl);
 	}
 
 }

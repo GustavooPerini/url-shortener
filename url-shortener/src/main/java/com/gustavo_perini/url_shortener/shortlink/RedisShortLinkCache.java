@@ -1,6 +1,8 @@
 package com.gustavo_perini.url_shortener.shortlink;
 
+import com.gustavo_perini.url_shortener.config.RedirectCacheProperties;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -9,7 +11,7 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
 @Component
-public class RedisShortLinkCache implements ShortLinkRedirectCache {
+public class RedisShortLinkCache {
 
 	public static final String KEY_PREFIX = "short-link:";
 
@@ -19,12 +21,15 @@ public class RedisShortLinkCache implements ShortLinkRedirectCache {
 
 	private final ObjectMapper objectMapper;
 
-	public RedisShortLinkCache(StringRedisTemplate redisTemplate, ObjectMapper objectMapper) {
+	private final RedirectCacheProperties cacheProperties;
+
+	public RedisShortLinkCache(StringRedisTemplate redisTemplate, ObjectMapper objectMapper,
+			RedirectCacheProperties cacheProperties) {
 		this.redisTemplate = redisTemplate;
 		this.objectMapper = objectMapper;
+		this.cacheProperties = cacheProperties;
 	}
 
-	@Override
 	public Optional<CachedRedirect> get(String shortCode) {
 		try {
 			String rawValue = redisTemplate.opsForValue().get(cacheKey(shortCode));
@@ -51,22 +56,19 @@ public class RedisShortLinkCache implements ShortLinkRedirectCache {
 		}
 	}
 
-	@Override
-	public void putActive(ShortLink shortLink, Duration ttl) {
+	public void putActive(ShortLink shortLink, Instant now) {
+		Duration ttl = computeActiveTtl(shortLink, now);
 		putEntry(shortLink.shortCode(), new CacheEntry(CacheEntryType.ACTIVE, shortLink), ttl);
 	}
 
-	@Override
-	public void putNotFound(String shortCode, Duration ttl) {
-		putEntry(shortCode, new CacheEntry(CacheEntryType.NOT_FOUND, null), ttl);
+	public void putNotFound(String shortCode) {
+		putEntry(shortCode, new CacheEntry(CacheEntryType.NOT_FOUND, null), cacheProperties.negativeTtl());
 	}
 
-	@Override
-	public void putExpired(String shortCode, Duration ttl) {
-		putEntry(shortCode, new CacheEntry(CacheEntryType.EXPIRED, null), ttl);
+	public void putExpired(String shortCode) {
+		putEntry(shortCode, new CacheEntry(CacheEntryType.EXPIRED, null), cacheProperties.negativeTtl());
 	}
 
-	@Override
 	public void evict(String shortCode) {
 		try {
 			redisTemplate.delete(cacheKey(shortCode));
@@ -75,6 +77,15 @@ public class RedisShortLinkCache implements ShortLinkRedirectCache {
 			log.warn("Redis eviction failed for Short Code '{}'; continuing without eviction: {}",
 					shortCode, ex.getMessage());
 		}
+	}
+
+	private Duration computeActiveTtl(ShortLink shortLink, Instant now) {
+		Duration defaultTtl = cacheProperties.activeTtl();
+		if (shortLink.expiresAt() == null) {
+			return defaultTtl;
+		}
+		Duration remaining = Duration.between(now, shortLink.expiresAt());
+		return remaining.compareTo(defaultTtl) < 0 ? remaining : defaultTtl;
 	}
 
 	private void putEntry(String shortCode, CacheEntry entry, Duration ttl) {

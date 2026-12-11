@@ -1,8 +1,6 @@
 package com.gustavo_perini.url_shortener.shortlink;
 
-import com.gustavo_perini.url_shortener.config.RedirectCacheProperties;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
@@ -23,9 +21,7 @@ public class ShortLinkService {
 
 	private final CustomAliasValidator customAliasValidator;
 
-	private final ShortLinkRedirectCache redirectCache;
-
-	private final RedirectCacheProperties cacheProperties;
+	private final RedisShortLinkCache redirectCache;
 
 	private final TransactionTemplate transactionTemplate;
 
@@ -33,14 +29,12 @@ public class ShortLinkService {
 
 	public ShortLinkService(ShortLinkRepository shortLinkRepository, ShortCodeCodec shortCodeCodec,
 			DestinationUrlValidator destinationUrlValidator, CustomAliasValidator customAliasValidator,
-			ShortLinkRedirectCache redirectCache, RedirectCacheProperties cacheProperties,
-			TransactionTemplate transactionTemplate, Clock clock) {
+			RedisShortLinkCache redirectCache, TransactionTemplate transactionTemplate, Clock clock) {
 		this.shortLinkRepository = shortLinkRepository;
 		this.shortCodeCodec = shortCodeCodec;
 		this.destinationUrlValidator = destinationUrlValidator;
 		this.customAliasValidator = customAliasValidator;
 		this.redirectCache = redirectCache;
-		this.cacheProperties = cacheProperties;
 		this.transactionTemplate = transactionTemplate;
 		this.clock = clock;
 	}
@@ -88,38 +82,27 @@ public class ShortLinkService {
 		Optional<CachedRedirect> cached = redirectCache.get(shortCode);
 		if (cached.isPresent()) {
 			return switch (cached.get()) {
-				case CachedRedirect.Active active -> {
-					if (active.shortLink().isExpiredAt(now)) {
-						redirectCache.putExpired(shortCode, cacheProperties.negativeTtl());
-						throw new ShortLinkExpiredException(shortCode);
-					}
-					yield active.shortLink();
-				}
+				case CachedRedirect.Active active -> requireActiveForRedirect(active.shortLink(), now);
 				case CachedRedirect.Expired _ -> throw new ShortLinkExpiredException(shortCode);
 				case CachedRedirect.NotFound _ -> throw new ShortLinkNotFoundException(shortCode);
 			};
 		}
-		Optional<ShortLink> found = shortLinkRepository.findByShortCode(shortCode);
-		if (found.isEmpty()) {
-			redirectCache.putNotFound(shortCode, cacheProperties.negativeTtl());
-			throw new ShortLinkNotFoundException(shortCode);
-		}
-		ShortLink shortLink = found.get();
-		if (shortLink.isExpiredAt(now)) {
-			redirectCache.putExpired(shortCode, cacheProperties.negativeTtl());
-			throw new ShortLinkExpiredException(shortCode);
-		}
-		redirectCache.putActive(shortLink, computeActiveTtl(shortLink, now));
+		ShortLink shortLink = shortLinkRepository.findByShortCode(shortCode)
+				.orElseThrow(() -> {
+					redirectCache.putNotFound(shortCode);
+					return new ShortLinkNotFoundException(shortCode);
+				});
+		requireActiveForRedirect(shortLink, now);
+		redirectCache.putActive(shortLink, now);
 		return shortLink;
 	}
 
-	private Duration computeActiveTtl(ShortLink shortLink, Instant now) {
-		Duration defaultTtl = cacheProperties.activeTtl();
-		if (shortLink.expiresAt() == null) {
-			return defaultTtl;
+	private ShortLink requireActiveForRedirect(ShortLink shortLink, Instant now) {
+		if (shortLink.isExpiredAt(now)) {
+			redirectCache.putExpired(shortLink.shortCode());
+			throw new ShortLinkExpiredException(shortLink.shortCode());
 		}
-		Duration remaining = Duration.between(now, shortLink.expiresAt());
-		return remaining.compareTo(defaultTtl) < 0 ? remaining : defaultTtl;
+		return shortLink;
 	}
 
 	@Transactional(readOnly = true)
