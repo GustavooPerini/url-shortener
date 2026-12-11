@@ -30,6 +30,8 @@ This repository uses a monorepo layout so a future web frontend can live alongsi
 ├── DESIGN.md              # Architecture & staged roadmap
 ├── GLOSSARY.md            # Canonical domain vocabulary
 ├── docs/adr/              # Architecture Decision Records
+├── docs/benchmarks.md     # k6 load-test results & reproduction guide
+├── load-tests/k6/         # Docker-based k6 load-test scripts
 ├── compose.yaml           # Shared local infrastructure (Postgres, Redis, Kafka, k6)
 └── url-shortener/         # Java 25 / Spring Boot backend (Maven project)
 ```
