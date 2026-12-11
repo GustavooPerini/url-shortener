@@ -24,17 +24,17 @@ public class ShortLinkRepository {
 				.single();
 	}
 
-	public Optional<ShortLink> insertIfAbsent(String shortCode, String destinationUrl, boolean customAlias,
+	public Optional<ShortLink> insertIfAbsent(String shortCode, String destinationUrl, boolean isCustomAlias,
 			Instant createdAt) {
 		return jdbcClient.sql("""
 				INSERT INTO short_links (short_code, destination_url, is_custom_alias, created_at)
-				VALUES (:shortCode, :destinationUrl, :customAlias, :createdAt)
+				VALUES (:shortCode, :destinationUrl, :isCustomAlias, :createdAt)
 				ON CONFLICT (short_code) DO NOTHING
 				RETURNING id, short_code, destination_url, is_custom_alias, created_at
 				""")
 				.param("shortCode", shortCode)
 				.param("destinationUrl", destinationUrl)
-				.param("customAlias", customAlias)
+				.param("isCustomAlias", isCustomAlias)
 				.param("createdAt", OffsetDateTime.ofInstant(createdAt, ZoneOffset.UTC))
 				.query(ShortLinkRepository::mapRow)
 				.optional();
