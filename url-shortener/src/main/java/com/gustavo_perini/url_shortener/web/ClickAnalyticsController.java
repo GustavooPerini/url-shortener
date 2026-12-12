@@ -87,7 +87,7 @@ public class ClickAnalyticsController {
 			long totalClicks,
 			@Schema(description = "Chronologically ordered Click counts grouped by UTC time bucket")
 			List<ClickTimeBucketResponse> clicksOverTime,
-			@Schema(description = "Top HTTP referrers ranked by Click count descending (missing referrers grouped as 'Direct')")
+			@Schema(description = "Top 10 HTTP referrers ranked by Click count descending (missing referrers grouped as 'Direct')")
 			List<ReferrerStatsResponse> topReferrers) {
 	}
 

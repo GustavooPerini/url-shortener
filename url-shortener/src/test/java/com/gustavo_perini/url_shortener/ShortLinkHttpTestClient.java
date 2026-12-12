@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import com.gustavo_perini.url_shortener.web.ClickAnalyticsController.ClickStatsResponse;
+import java.net.URI;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.time.Instant;
@@ -88,47 +89,26 @@ final class ShortLinkHttpTestClient {
 		return body;
 	}
 
-	Map<?, ?> getClickStatsRaw(String shortCode, String from, String to, String granularity) {
-		String uri = buildClickStatsUri(shortCode, from, to, granularity);
-		Map<?, ?> body = restClient.get()
-				.uri(uri)
-				.exchange()
-				.expectStatus().isOk()
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)
-				.expectBody(Map.class)
-				.returnResult()
-				.getResponseBody();
-		assertThat(body).isNotNull();
-		return body;
+	Map<?, ?> getClickStatsRaw(String shortCode, ClickStatsParams params) {
+		return getJsonMap(buildClickStatsUri(shortCode, params));
 	}
 
-	ProblemDetail expectClickStatsProblem(String shortCode, String from, String to, String granularity,
-			HttpStatus expectedStatus) {
-		String uri = buildClickStatsUri(shortCode, from, to, granularity);
-		ProblemDetail problem = restClient.get()
-				.uri(uri)
-				.exchange()
-				.expectStatus().isEqualTo(expectedStatus.value())
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
-				.expectBody(ProblemDetail.class)
-				.returnResult()
-				.getResponseBody();
-		assertThat(problem).isNotNull();
-		return problem;
+	ProblemDetail expectClickStatsProblem(String shortCode, ClickStatsParams params, HttpStatus expectedStatus) {
+		return expectProblem(expectedStatus, buildClickStatsUri(shortCode, params));
 	}
 
-	private static String buildClickStatsUri(String shortCode, String from, String to, String granularity) {
+	private static URI buildClickStatsUri(String shortCode, ClickStatsParams params) {
 		UriComponentsBuilder builder = UriComponentsBuilder.fromPath("/api/v1/links/{shortCode}/stats");
-		if (from != null) {
-			builder.queryParam("from", from);
+		if (params.from() != null) {
+			builder.queryParam("from", params.from());
 		}
-		if (to != null) {
-			builder.queryParam("to", to);
+		if (params.to() != null) {
+			builder.queryParam("to", params.to());
 		}
-		if (granularity != null) {
-			builder.queryParam("granularity", granularity);
+		if (params.granularity() != null) {
+			builder.queryParam("granularity", params.granularity());
 		}
-		return builder.buildAndExpand(shortCode).toUriString();
+		return builder.buildAndExpand(shortCode).encode().toUri();
 	}
 
 	void awaitTotalClicks(String shortCode, long expectedTotalClicks) {
@@ -152,8 +132,12 @@ final class ShortLinkHttpTestClient {
 	}
 
 	private Map<?, ?> getJsonMap(String uriTemplate, Object... uriVariables) {
+		return getJsonMap(UriComponentsBuilder.fromPath(uriTemplate).buildAndExpand(uriVariables).encode().toUri());
+	}
+
+	private Map<?, ?> getJsonMap(URI uri) {
 		Map<?, ?> body = restClient.get()
-				.uri(uriTemplate, uriVariables)
+				.uri(uri)
 				.exchange()
 				.expectStatus().isOk()
 				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)
@@ -165,8 +149,13 @@ final class ShortLinkHttpTestClient {
 	}
 
 	private ProblemDetail expectProblem(HttpStatus expectedStatus, String uriTemplate, Object... uriVariables) {
+		return expectProblem(expectedStatus,
+				UriComponentsBuilder.fromPath(uriTemplate).buildAndExpand(uriVariables).encode().toUri());
+	}
+
+	private ProblemDetail expectProblem(HttpStatus expectedStatus, URI uri) {
 		ProblemDetail problem = restClient.get()
-				.uri(uriTemplate, uriVariables)
+				.uri(uri)
 				.exchange()
 				.expectStatus().isEqualTo(expectedStatus.value())
 				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
@@ -175,6 +164,34 @@ final class ShortLinkHttpTestClient {
 				.getResponseBody();
 		assertThat(problem).isNotNull();
 		return problem;
+	}
+
+	record ClickStatsParams(String from, String to, String granularity) {
+
+		static ClickStatsParams none() {
+			return new ClickStatsParams(null, null, null);
+		}
+
+		static ClickStatsParams granularity(String granularity) {
+			return new ClickStatsParams(null, null, granularity);
+		}
+
+		static ClickStatsParams from(String from) {
+			return new ClickStatsParams(from, null, null);
+		}
+
+		static ClickStatsParams to(String to) {
+			return new ClickStatsParams(null, to, null);
+		}
+
+		static ClickStatsParams range(String from, String to) {
+			return new ClickStatsParams(from, to, null);
+		}
+
+		static ClickStatsParams of(String from, String to, String granularity) {
+			return new ClickStatsParams(from, to, granularity);
+		}
+
 	}
 
 }
