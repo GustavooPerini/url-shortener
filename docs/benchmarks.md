@@ -31,15 +31,18 @@ Run all commands from the repository root. No global `k6` installation is needed
 # Stage 1 (PostgreSQL only)
 docker compose up -d --wait postgres
 
-# Stage 2+ (PostgreSQL + Redis)
+# Stage 2 (PostgreSQL + Redis)
 docker compose up -d --wait postgres redis
+
+# Stage 3+ (PostgreSQL + Redis + Kafka)
+docker compose up -d --wait postgres redis kafka
 ```
 
 *(Optional, for a clean database and cache before benchmarking:)*
 
 ```bash
 docker compose exec -T postgres psql -U url_shortener -d url_shortener \
-  -c "TRUNCATE TABLE short_links RESTART IDENTITY; ALTER SEQUENCE short_link_seq RESTART WITH 1;"
+  -c "TRUNCATE TABLE short_links RESTART IDENTITY CASCADE; ALTER SEQUENCE short_link_seq RESTART WITH 1;"
 docker compose exec -T redis redis-cli FLUSHALL
 ```
 
@@ -158,11 +161,51 @@ Recorded on **2026-12-11** against the Stage 2 service (PostgreSQL + Flyway + Sp
 
 ---
 
+## Stage 3 — Async Click Analytics via Apache Kafka (KRaft)
+
+Recorded on **2026-12-12** against the Stage 3 service (PostgreSQL + Flyway + Spring JDBC + Redis cache-aside & negative caching + asynchronous **Click** event publishing to Apache Kafka KRaft, JDBC batch-insert consumer into `clicks`, and rich `GET /api/v1/links/{shortCode}/stats` analytics; no rate limiting).
+
+### Environment
+
+- **CPU**: Intel Core Ultra 5 125H (18 logical CPUs)
+- **Memory**: 14 GiB RAM
+- **OS / Kernel**: Linux 7.0.0-48-generic
+- **Runtime**: OpenJDK 25.0.5.1, Spring Boot 4.2.0 (`java -jar target/url-shortener-0.0.1-SNAPSHOT.jar`)
+- **Backing Services**: `postgres:17-alpine` + `redis:7-alpine` + `apache/kafka-native:4.0.0` (Docker Compose)
+- **Load Generator**: `grafana/k6:1.0.0` (Docker Compose `loadtest` profile)
+- **Parameters**: `VUS=20`, `WARMUP_VUS=10`, `WARMUP_DURATION=10s`, `DURATION=30s`, `ACTIVE_LINKS_COUNT=100`, `EXPIRED_LINKS_COUNT=20`, `UNKNOWN_CODES_COUNT=50`
+
+### Summary Metrics (30s Sustained Load Window)
+
+- **Sustained Throughput**: `12,729.7 req/s` (`381,892` total requests — **-2.8%** vs. Stage 2, **+60.1%** vs. Stage 1)
+- **Active Redirect : Create Ratio**: `10.07:1`
+- **HTTP Error Rate (`http_req_failed{phase:load}`)**: `0.000%`
+- **Checks Passed (`checks{phase:load}`)**: `100.00%`
+- **Redis Cache Hit Rate (warmup + load)**: `99.96%` (`459,806` keyspace hits / `175` keyspace misses)
+- **Async Click Ingestion Completeness (warmup + load)**: `100.00%` (`399,898 / 399,898` active redirect **Clicks** published to Kafka and batch-persisted to PostgreSQL `clicks` with zero dropped events or publish errors)
+- **Thresholds**: All thresholds passed
+
+| Operation | Requests | Throughput | p50 | p95 | p99 | avg | max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Writes (`POST /api/v1/links`)** | 30,342 | 1,011.4 req/s | 2.82 ms | 4.91 ms | 6.90 ms | 2.93 ms | 20.38 ms |
+| **Reads (all `GET /{shortCode}`)** | 351,550 | 11,718.3 req/s | 1.03 ms | 2.15 ms | 3.49 ms | 1.14 ms | 10.77 ms |
+| Active Redirect (`302 Found`) | 305,662 | 10,188.7 req/s | 1.02 ms | 2.13 ms | 3.46 ms | 1.12 ms | 10.77 ms |
+| Unknown Lookup (`404 Not Found`) | 22,943 | 764.8 req/s | 1.11 ms | 2.31 ms | 3.71 ms | 1.22 ms | 8.91 ms |
+| Expired Lookup (`410 Gone`) | 22,945 | 764.8 req/s | 1.10 ms | 2.28 ms | 3.67 ms | 1.21 ms | 7.45 ms |
+
+### Stage 3 Observations
+
+- Decoupling **Click** recording through an in-memory bounded publish queue + Apache Kafka kept active redirect latency flat despite persisting ~10k **Clicks/s** in the background: active `302` p50 moved by only `+0.02 ms` (`1.00 ms` → `1.02 ms`), p95 by `+0.07 ms` (`2.06 ms` → `2.13 ms`), and p99 stayed within noise (`3.67 ms` → `3.46 ms`).
+- All `399,898` active redirects across warmup and sustained load were durably batch-inserted into PostgreSQL `clicks` (`SELECT COUNT(*) FROM clicks = 399,898`) and immediately queryable via `GET /api/v1/links/{shortCode}/stats`.
+- Concurrent background JDBC batch inserts into `clicks` had negligible impact on `POST /api/v1/links` write latency (`2.79 ms` → `2.82 ms` p50, `6.99 ms` → `6.90 ms` p99), confirming that batching absorbs ~10k analytics writes/s without starving transactional writes.
+
+---
+
 ## Cross-Stage Comparison
 
 | Stage | Configuration | Total Throughput | Write p50 / p95 / p99 | Read p50 / p95 / p99 | Active `302` p50 / p95 / p99 | Error Rate |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | **Stage 1** | PostgreSQL only | 7,948.9 req/s | 3.10 / 5.45 / 7.55 ms | 1.89 / 3.74 / 5.56 ms | 1.87 / 3.69 / 5.52 ms | 0.000% |
 | **Stage 2** | + Redis cache-aside & negative cache | 13,103.0 req/s | 2.79 / 4.74 / 6.99 ms | 1.01 / 2.08 / 3.69 ms | 1.00 / 2.06 / 3.67 ms | 0.000% |
-| **Stage 3** | + Async Kafka **Click** analytics | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
+| **Stage 3** | + Async Kafka **Click** analytics | 12,729.7 req/s | 2.82 / 4.91 / 6.90 ms | 1.03 / 2.15 / 3.49 ms | 1.02 / 2.13 / 3.46 ms | 0.000% |
 | **Stage 4** | + Rate limiting & Caffeine L1 hot-key | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
