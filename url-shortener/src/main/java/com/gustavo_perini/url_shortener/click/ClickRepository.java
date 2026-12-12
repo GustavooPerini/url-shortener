@@ -15,6 +15,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Repository
 public class ClickRepository {
 
+	static final String DIRECT_REFERRER = "Direct";
+
 	private final JdbcTemplate jdbcTemplate;
 
 	private final JdbcClient jdbcClient;
@@ -53,15 +55,67 @@ public class ClickRepository {
 				});
 	}
 
-	public long countByShortLinkId(long shortLinkId) {
-		return jdbcClient.sql("""
-				SELECT COUNT(*)
+	public List<ClickTimeBucket> aggregateClicksOverTime(long shortLinkId, ClickStatsQuery query) {
+		String sql = """
+				SELECT date_trunc(:granularity, clicked_at, 'UTC') AS bucket,
+				       COUNT(*) AS clicks
 				FROM clicks
-				WHERE short_link_id = :shortLinkId
-				""")
-				.param("shortLinkId", shortLinkId)
-				.query(Long.class)
-				.single();
+				""" + buildWhereClause(query) + """
+				GROUP BY bucket
+				ORDER BY bucket ASC
+				""";
+		return bindRangeParams(jdbcClient.sql(sql)
+				.param("granularity", query.granularity().postgresTruncUnit()), shortLinkId, query)
+				.query((rs, rowNum) -> new ClickTimeBucket(
+						rs.getObject("bucket", OffsetDateTime.class).toInstant(),
+						rs.getLong("clicks")))
+				.list();
+	}
+
+	public List<ReferrerClickCount> aggregateTopReferrers(long shortLinkId, ClickStatsQuery query, int limit) {
+		String sql = """
+				SELECT COALESCE(referrer, :directReferrer) COLLATE "C" AS normalized_referrer,
+				       COUNT(*) AS clicks
+				FROM clicks
+				""" + buildWhereClause(query) + """
+				GROUP BY normalized_referrer
+				ORDER BY clicks DESC, normalized_referrer ASC
+				LIMIT :limit
+				""";
+		return bindRangeParams(jdbcClient.sql(sql)
+				.param("directReferrer", DIRECT_REFERRER)
+				.param("limit", limit), shortLinkId, query)
+				.query((rs, rowNum) -> new ReferrerClickCount(
+						rs.getString("normalized_referrer"),
+						rs.getLong("clicks")))
+				.list();
+	}
+
+	private static String buildWhereClause(ClickStatsQuery query) {
+		StringBuilder where = new StringBuilder("WHERE short_link_id = :shortLinkId\n");
+		if (query.from() != null) {
+			where.append("  AND clicked_at >= :from\n");
+		}
+		if (query.to() != null) {
+			where.append("  AND clicked_at <= :to\n");
+		}
+		return where.toString();
+	}
+
+	private static JdbcClient.StatementSpec bindRangeParams(
+			JdbcClient.StatementSpec spec,
+			long shortLinkId,
+			ClickStatsQuery query) {
+		JdbcClient.StatementSpec bound = spec.param("shortLinkId", shortLinkId);
+		if (query.from() != null) {
+			bound = bound.param("from", OffsetDateTime.ofInstant(query.from(), ZoneOffset.UTC),
+					Types.TIMESTAMP_WITH_TIMEZONE);
+		}
+		if (query.to() != null) {
+			bound = bound.param("to", OffsetDateTime.ofInstant(query.to(), ZoneOffset.UTC),
+					Types.TIMESTAMP_WITH_TIMEZONE);
+		}
+		return bound;
 	}
 
 }

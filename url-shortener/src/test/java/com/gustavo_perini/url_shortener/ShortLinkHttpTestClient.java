@@ -15,6 +15,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.test.web.servlet.client.RestTestClient;
+import org.springframework.web.util.UriComponentsBuilder;
 
 final class ShortLinkHttpTestClient {
 
@@ -85,6 +86,49 @@ final class ShortLinkHttpTestClient {
 				.getResponseBody();
 		assertThat(body).isNotNull();
 		return body;
+	}
+
+	Map<?, ?> getClickStatsRaw(String shortCode, String from, String to, String granularity) {
+		String uri = buildClickStatsUri(shortCode, from, to, granularity);
+		Map<?, ?> body = restClient.get()
+				.uri(uri)
+				.exchange()
+				.expectStatus().isOk()
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)
+				.expectBody(Map.class)
+				.returnResult()
+				.getResponseBody();
+		assertThat(body).isNotNull();
+		return body;
+	}
+
+	ProblemDetail expectClickStatsProblem(String shortCode, String from, String to, String granularity,
+			HttpStatus expectedStatus) {
+		String uri = buildClickStatsUri(shortCode, from, to, granularity);
+		ProblemDetail problem = restClient.get()
+				.uri(uri)
+				.exchange()
+				.expectStatus().isEqualTo(expectedStatus.value())
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+				.expectBody(ProblemDetail.class)
+				.returnResult()
+				.getResponseBody();
+		assertThat(problem).isNotNull();
+		return problem;
+	}
+
+	private static String buildClickStatsUri(String shortCode, String from, String to, String granularity) {
+		UriComponentsBuilder builder = UriComponentsBuilder.fromPath("/api/v1/links/{shortCode}/stats");
+		if (from != null) {
+			builder.queryParam("from", from);
+		}
+		if (to != null) {
+			builder.queryParam("to", to);
+		}
+		if (granularity != null) {
+			builder.queryParam("granularity", granularity);
+		}
+		return builder.buildAndExpand(shortCode).toUriString();
 	}
 
 	void awaitTotalClicks(String shortCode, long expectedTotalClicks) {

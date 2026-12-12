@@ -3,6 +3,8 @@ package com.gustavo_perini.url_shortener;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.gustavo_perini.url_shortener.web.ClickAnalyticsController.ClickStatsResponse;
+import com.gustavo_perini.url_shortener.web.ClickAnalyticsController.ClickTimeBucketResponse;
+import com.gustavo_perini.url_shortener.web.ClickAnalyticsController.ReferrerStatsResponse;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -53,7 +55,7 @@ class ClickAnalyticsHttpIntegrationTest {
 		String shortCode = (String) client.createShortLink(destinationUrl, null, null).get("shortCode");
 
 		ClickStatsResponse initialStats = client.getClickStats(shortCode);
-		assertThat(initialStats).isEqualTo(new ClickStatsResponse(shortCode, 0L));
+		assertThat(initialStats).isEqualTo(new ClickStatsResponse(shortCode, 0L, List.of(), List.of()));
 
 		clock.setInstant(firstClickAt);
 		client.expectRedirect(shortCode, destinationUrl, "https://news.ycombinator.com/", "Mozilla/5.0 TestAgent");
@@ -128,10 +130,15 @@ class ClickAnalyticsHttpIntegrationTest {
 		client.awaitTotalClicks(sentinelCode, 1L);
 
 		// Historical stats for the expired Short Link remain available and unchanged at 1.
-		assertThat(client.getClickStats(shortCode)).isEqualTo(new ClickStatsResponse(shortCode, 1L));
+		assertThat(client.getClickStats(shortCode)).isEqualTo(new ClickStatsResponse(
+				shortCode,
+				1L,
+				List.of(new ClickTimeBucketResponse(Instant.parse("2026-12-02T00:00:00Z"), 1L)),
+				List.of(new ReferrerStatsResponse("Direct", 1L))));
 
 		// Earlier 404s for the now-claimed alias must not have recorded any Clicks.
-		assertThat(client.getClickStats(claimedAfter404)).isEqualTo(new ClickStatsResponse(claimedAfter404, 0L));
+		assertThat(client.getClickStats(claimedAfter404)).isEqualTo(
+				new ClickStatsResponse(claimedAfter404, 0L, List.of(), List.of()));
 
 		// Unclaimed unknown Short Code still returns 404 on /stats.
 		assertStatsNotFound("StillUnknown404");
@@ -149,6 +156,170 @@ class ClickAnalyticsHttpIntegrationTest {
 		}
 
 		client.awaitTotalClicks(customAlias, redirectCount);
+		ClickStatsResponse burstStats = client.getClickStats(customAlias);
+		assertThat(burstStats.topReferrers()).hasSize(10);
+	}
+
+	@Test
+	void clicksOverTimeAggregatesClicksByDayByDefaultAndByHourWhenRequested() {
+		String destinationUrl = "https://example.com/time-series-article";
+		clock.setInstant(Instant.parse("2026-12-03T00:30:00Z"));
+		String shortCode = (String) client.createShortLink(destinationUrl, null, null).get("shortCode");
+
+		// Include early-morning UTC timestamps (01:15Z, 01:45Z) to prove bucketing uses UTC, not local timezone.
+		clock.setInstant(Instant.parse("2026-12-03T01:15:00Z"));
+		client.expectRedirect(shortCode, destinationUrl);
+
+		clock.setInstant(Instant.parse("2026-12-03T01:45:00Z"));
+		client.expectRedirect(shortCode, destinationUrl);
+
+		clock.setInstant(Instant.parse("2026-12-03T14:30:00Z"));
+		client.expectRedirect(shortCode, destinationUrl);
+
+		clock.setInstant(Instant.parse("2026-12-05T08:05:00Z"));
+		client.expectRedirect(shortCode, destinationUrl);
+
+		client.awaitTotalClicks(shortCode, 4L);
+
+		Map<?, ?> defaultStats = client.getClickStatsRaw(shortCode, null, null, null);
+		assertThat(defaultStats.get("shortCode")).isEqualTo(shortCode);
+		assertThat(((Number) defaultStats.get("totalClicks")).longValue()).isEqualTo(4L);
+		assertThat(defaultStats.get("clicksOverTime")).isEqualTo(List.of(
+				Map.of("bucket", "2026-12-03T00:00:00Z", "clicks", 3),
+				Map.of("bucket", "2026-12-05T00:00:00Z", "clicks", 1)));
+
+		Map<?, ?> hourlyStats = client.getClickStatsRaw(shortCode, null, null, "HOUR");
+		assertThat(((Number) hourlyStats.get("totalClicks")).longValue()).isEqualTo(4L);
+		assertThat(hourlyStats.get("clicksOverTime")).isEqualTo(List.of(
+				Map.of("bucket", "2026-12-03T01:00:00Z", "clicks", 2),
+				Map.of("bucket", "2026-12-03T14:00:00Z", "clicks", 1),
+				Map.of("bucket", "2026-12-05T08:00:00Z", "clicks", 1)));
+
+		Map<?, ?> explicitDayStats = client.getClickStatsRaw(shortCode, null, null, "DAY");
+		assertThat(explicitDayStats.get("clicksOverTime")).isEqualTo(defaultStats.get("clicksOverTime"));
+	}
+
+	@Test
+	void topReferrersRanksByClickCountAndGroupsMissingReferrersCleanly() {
+		String destinationUrl = "https://example.com/referrer-breakdown";
+		clock.setInstant(Instant.parse("2026-12-04T12:00:00Z"));
+		String shortCode = (String) client.createShortLink(destinationUrl, null, null).get("shortCode");
+
+		client.expectRedirect(shortCode, destinationUrl, "https://news.ycombinator.com/", "Agent/1");
+		client.expectRedirect(shortCode, destinationUrl, "https://news.ycombinator.com/", "Agent/2");
+		client.expectRedirect(shortCode, destinationUrl, "https://news.ycombinator.com/", "Agent/3");
+		client.expectRedirect(shortCode, destinationUrl, null, "Agent/4");
+		client.expectRedirect(shortCode, destinationUrl, "   ", "Agent/5");
+		client.expectRedirect(shortCode, destinationUrl, "https://lobste.rs/", "Agent/6");
+		client.expectRedirect(shortCode, destinationUrl, "https://lobste.rs/", "Agent/7");
+		client.expectRedirect(shortCode, destinationUrl, "https://beta.example/", "Agent/8");
+		client.expectRedirect(shortCode, destinationUrl, "https://alpha.example/", "Agent/9");
+
+		client.awaitTotalClicks(shortCode, 9L);
+
+		Map<?, ?> stats = client.getClickStatsRaw(shortCode, null, null, null);
+		assertThat(((Number) stats.get("totalClicks")).longValue()).isEqualTo(9L);
+		assertThat(stats.get("topReferrers")).isEqualTo(List.of(
+				Map.of("referrer", "https://news.ycombinator.com/", "clicks", 3),
+				Map.of("referrer", "Direct", "clicks", 2),
+				Map.of("referrer", "https://lobste.rs/", "clicks", 2),
+				Map.of("referrer", "https://alpha.example/", "clicks", 1),
+				Map.of("referrer", "https://beta.example/", "clicks", 1)));
+	}
+
+	@Test
+	void fromAndToFiltersRestrictTotalClicksTimeSeriesAndTopReferrers() {
+		String destinationUrl = "https://example.com/filtered-analytics";
+		clock.setInstant(Instant.parse("2026-12-06T08:00:00Z"));
+		String shortCode = (String) client.createShortLink(destinationUrl, null, null).get("shortCode");
+
+		clock.setInstant(Instant.parse("2026-12-06T09:00:00Z"));
+		client.expectRedirect(shortCode, destinationUrl, "https://before.example/", "Agent/1");
+
+		clock.setInstant(Instant.parse("2026-12-06T10:00:00Z"));
+		client.expectRedirect(shortCode, destinationUrl, "https://window.example/", "Agent/2");
+
+		clock.setInstant(Instant.parse("2026-12-06T11:30:00Z"));
+		client.expectRedirect(shortCode, destinationUrl, null, "Agent/3");
+
+		clock.setInstant(Instant.parse("2026-12-07T10:00:00Z"));
+		client.expectRedirect(shortCode, destinationUrl, "https://window.example/", "Agent/4");
+
+		clock.setInstant(Instant.parse("2026-12-07T10:00:01Z"));
+		client.expectRedirect(shortCode, destinationUrl, "https://after.example/", "Agent/5");
+
+		client.awaitTotalClicks(shortCode, 5L);
+
+		// Bounded inclusive window [from, to] with HOUR granularity.
+		Map<?, ?> bounded = client.getClickStatsRaw(
+				shortCode, "2026-12-06T10:00:00Z", "2026-12-07T10:00:00Z", "HOUR");
+		assertThat(((Number) bounded.get("totalClicks")).longValue()).isEqualTo(3L);
+		assertThat(bounded.get("clicksOverTime")).isEqualTo(List.of(
+				Map.of("bucket", "2026-12-06T10:00:00Z", "clicks", 1),
+				Map.of("bucket", "2026-12-06T11:00:00Z", "clicks", 1),
+				Map.of("bucket", "2026-12-07T10:00:00Z", "clicks", 1)));
+		assertThat(bounded.get("topReferrers")).isEqualTo(List.of(
+				Map.of("referrer", "https://window.example/", "clicks", 2),
+				Map.of("referrer", "Direct", "clicks", 1)));
+
+		// Lower bound (from) only.
+		Map<?, ?> fromOnly = client.getClickStatsRaw(shortCode, "2026-12-07T00:00:00Z", null, null);
+		assertThat(((Number) fromOnly.get("totalClicks")).longValue()).isEqualTo(2L);
+		assertThat(fromOnly.get("clicksOverTime")).isEqualTo(List.of(
+				Map.of("bucket", "2026-12-07T00:00:00Z", "clicks", 2)));
+		assertThat(fromOnly.get("topReferrers")).isEqualTo(List.of(
+				Map.of("referrer", "https://after.example/", "clicks", 1),
+				Map.of("referrer", "https://window.example/", "clicks", 1)));
+
+		// Upper bound (to) only.
+		Map<?, ?> toOnly = client.getClickStatsRaw(shortCode, null, "2026-12-06T10:00:00Z", null);
+		assertThat(((Number) toOnly.get("totalClicks")).longValue()).isEqualTo(2L);
+		assertThat(toOnly.get("clicksOverTime")).isEqualTo(List.of(
+				Map.of("bucket", "2026-12-06T00:00:00Z", "clicks", 2)));
+		assertThat(toOnly.get("topReferrers")).isEqualTo(List.of(
+				Map.of("referrer", "https://before.example/", "clicks", 1),
+				Map.of("referrer", "https://window.example/", "clicks", 1)));
+
+		// Exact single-instant window (from == to).
+		Map<?, ?> exactInstant = client.getClickStatsRaw(
+				shortCode, "2026-12-06T10:00:00Z", "2026-12-06T10:00:00Z", null);
+		assertThat(((Number) exactInstant.get("totalClicks")).longValue()).isEqualTo(1L);
+		assertThat(exactInstant.get("topReferrers")).isEqualTo(List.of(
+				Map.of("referrer", "https://window.example/", "clicks", 1)));
+
+		// Empty window outside recorded Clicks.
+		Map<?, ?> emptyWindow = client.getClickStatsRaw(
+				shortCode, "2026-12-10T00:00:00Z", "2026-12-11T00:00:00Z", null);
+		assertThat(((Number) emptyWindow.get("totalClicks")).longValue()).isEqualTo(0L);
+		assertThat(emptyWindow.get("clicksOverTime")).isEqualTo(List.of());
+		assertThat(emptyWindow.get("topReferrers")).isEqualTo(List.of());
+	}
+
+	@Test
+	void invalidQueryParametersReturn400ProblemDetail() {
+		String shortCode = (String) client.createShortLink("https://example.com/validation-stats", null, null)
+				.get("shortCode");
+
+		ProblemDetail fromAfterTo = client.expectClickStatsProblem(
+				shortCode, "2026-12-07T00:00:00Z", "2026-12-06T00:00:00Z", null, HttpStatus.BAD_REQUEST);
+		assertThat(fromAfterTo.getStatus()).isEqualTo(400);
+		assertThat(fromAfterTo.getTitle()).isEqualTo("Invalid Click Stats Query");
+		assertThat(fromAfterTo.getDetail()).contains("from").contains("to");
+
+		assertStatsBadRequest(shortCode, "not-a-timestamp", null, null);
+		assertStatsBadRequest(shortCode, "2026-12-06", null, null);
+		assertStatsBadRequest(shortCode, "2026-12-06T10:00:00", null, null);
+		assertStatsBadRequest(shortCode, null, "not-a-timestamp", null);
+		assertStatsBadRequest(shortCode, null, null, "WEEK");
+		assertStatsBadRequest(shortCode, null, null, "MINUTE");
+		assertStatsBadRequest(shortCode, null, null, "day");
+	}
+
+	private void assertStatsBadRequest(String shortCode, String from, String to, String granularity) {
+		ProblemDetail problem = client.expectClickStatsProblem(shortCode, from, to, granularity, HttpStatus.BAD_REQUEST);
+		assertThat(problem.getStatus()).isEqualTo(400);
+		assertThat(problem.getTitle()).isNotBlank();
+		assertThat(problem.getDetail()).isNotBlank();
 	}
 
 	@Test
@@ -160,15 +331,35 @@ class ClickAnalyticsHttpIntegrationTest {
 
 		Map<String, Object> getStats = (Map<String, Object>) ((Map<String, Object>) paths
 				.get("/api/v1/links/{shortCode}/stats")).get("get");
+		List<Map<String, Object>> parameters = (List<Map<String, Object>>) getStats.get("parameters");
+		assertThat(parameters)
+				.extracting(param -> (String) param.get("name"))
+				.contains("shortCode", "from", "to", "granularity");
+		Map<String, Object> granularityParam = parameters.stream()
+				.filter(param -> "granularity".equals(param.get("name")))
+				.findFirst()
+				.orElseThrow();
+		Map<String, Object> granularitySchema = (Map<String, Object>) granularityParam.get("schema");
+		assertThat((List<String>) granularitySchema.get("enum")).containsExactly("HOUR", "DAY");
+		assertThat(granularitySchema.get("default")).isEqualTo("DAY");
+
 		Map<String, Object> responses = (Map<String, Object>) getStats.get("responses");
-		assertThat(responses).containsKeys("200", "404");
+		assertThat(responses).containsKeys("200", "400", "404");
 
 		Map<String, Object> components = (Map<String, Object>) spec.get("components");
 		Map<String, Object> schemas = (Map<String, Object>) components.get("schemas");
 		Map<String, Object> statsSchema = (Map<String, Object>) schemas.get("ClickStatsResponse");
 		assertThat(statsSchema).isNotNull();
 		Map<String, Object> properties = (Map<String, Object>) statsSchema.get("properties");
-		assertThat(properties).containsKeys("shortCode", "totalClicks");
+		assertThat(properties).containsKeys("shortCode", "totalClicks", "clicksOverTime", "topReferrers");
+
+		Map<String, Object> bucketSchema = (Map<String, Object>) schemas.get("ClickTimeBucketResponse");
+		assertThat(bucketSchema).isNotNull();
+		assertThat((Map<String, Object>) bucketSchema.get("properties")).containsKeys("bucket", "clicks");
+
+		Map<String, Object> referrerSchema = (Map<String, Object>) schemas.get("ReferrerStatsResponse");
+		assertThat(referrerSchema).isNotNull();
+		assertThat((Map<String, Object>) referrerSchema.get("properties")).containsKeys("referrer", "clicks");
 	}
 
 	private void assertStatsNotFound(String shortCode) {

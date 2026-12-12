@@ -4,7 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import com.gustavo_perini.url_shortener.web.ClickAnalyticsController.ClickStatsResponse;
+import com.gustavo_perini.url_shortener.web.ClickAnalyticsController.ClickTimeBucketResponse;
+import com.gustavo_perini.url_shortener.web.ClickAnalyticsController.ReferrerStatsResponse;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -81,7 +86,12 @@ class KafkaFallbackHttpIntegrationTest {
 		client.expectRedirect(newCode, newDestination);
 
 		// Stats endpoint continues serving previously persisted totals from PostgreSQL.
-		assertThat(client.getClickStats(activeCode)).isEqualTo(new ClickStatsResponse(activeCode, 1L));
+		Instant expectedDayBucket = TestClockConfiguration.DEFAULT_INSTANT.truncatedTo(ChronoUnit.DAYS);
+		assertThat(client.getClickStats(activeCode)).isEqualTo(new ClickStatsResponse(
+				activeCode,
+				1L,
+				List.of(new ClickTimeBucketResponse(expectedDayBucket, 1L)),
+				List.of(new ReferrerStatsResponse("Direct", 1L))));
 
 		// Failed async publish is logged.
 		await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(output.getOut())

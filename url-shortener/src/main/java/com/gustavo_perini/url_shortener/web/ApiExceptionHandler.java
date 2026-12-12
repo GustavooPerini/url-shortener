@@ -1,5 +1,6 @@
 package com.gustavo_perini.url_shortener.web;
 
+import com.gustavo_perini.url_shortener.click.InvalidClickStatsQueryException;
 import com.gustavo_perini.url_shortener.shortlink.CustomAliasAlreadyExistsException;
 import com.gustavo_perini.url_shortener.shortlink.InvalidCustomAliasException;
 import com.gustavo_perini.url_shortener.shortlink.InvalidDestinationUrlException;
@@ -28,6 +29,11 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 	@ExceptionHandler(InvalidExpirationTimeException.class)
 	ProblemDetail handleInvalidExpirationTime(InvalidExpirationTimeException ex) {
 		return problemDetail(HttpStatus.BAD_REQUEST, "Invalid Expiration Time", ex.getMessage());
+	}
+
+	@ExceptionHandler(InvalidClickStatsQueryException.class)
+	ProblemDetail handleInvalidClickStatsQuery(InvalidClickStatsQueryException ex) {
+		return problemDetail(HttpStatus.BAD_REQUEST, "Invalid Click Stats Query", ex.getMessage());
 	}
 
 	@ExceptionHandler(CustomAliasAlreadyExistsException.class)
