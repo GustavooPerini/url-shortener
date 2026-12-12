@@ -49,12 +49,74 @@ final class ShortLinkHttpTestClient {
 	}
 
 	void expectRedirect(String shortCode, String expectedDestinationUrl) {
-		restClient.get()
-				.uri("/{shortCode}", shortCode)
-				.exchange()
+		expectRedirect(shortCode, expectedDestinationUrl, null, null);
+	}
+
+	void expectRedirect(String shortCode, String expectedDestinationUrl, String referrer, String userAgent) {
+		var request = restClient.get()
+				.uri("/{shortCode}", shortCode);
+		if (referrer != null) {
+			request = request.header(HttpHeaders.REFERER, referrer);
+		}
+		if (userAgent != null) {
+			request = request.header(HttpHeaders.USER_AGENT, userAgent);
+		}
+		request.exchange()
 				.expectStatus().isFound()
 				.expectHeader().valueEquals(HttpHeaders.LOCATION, expectedDestinationUrl)
 				.expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store");
+	}
+
+	Map<?, ?> getLinkMetadata(String shortCode) {
+		Map<?, ?> body = restClient.get()
+				.uri("/api/v1/links/{shortCode}", shortCode)
+				.exchange()
+				.expectStatus().isOk()
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)
+				.expectBody(Map.class)
+				.returnResult()
+				.getResponseBody();
+		assertThat(body).isNotNull();
+		return body;
+	}
+
+	Map<?, ?> getClickStats(String shortCode) {
+		Map<?, ?> body = restClient.get()
+				.uri("/api/v1/links/{shortCode}/stats", shortCode)
+				.exchange()
+				.expectStatus().isOk()
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)
+				.expectBody(Map.class)
+				.returnResult()
+				.getResponseBody();
+		assertThat(body).isNotNull();
+		return body;
+	}
+
+	ProblemDetail expectClickStatsProblem(String shortCode, HttpStatus expectedStatus) {
+		ProblemDetail problem = restClient.get()
+				.uri("/api/v1/links/{shortCode}/stats", shortCode)
+				.exchange()
+				.expectStatus().isEqualTo(expectedStatus.value())
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
+				.expectBody(ProblemDetail.class)
+				.returnResult()
+				.getResponseBody();
+		assertThat(problem).isNotNull();
+		return problem;
+	}
+
+	Map<?, ?> getOpenApiSpec() {
+		Map<?, ?> spec = restClient.get()
+				.uri("/v3/api-docs")
+				.exchange()
+				.expectStatus().isOk()
+				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)
+				.expectBody(Map.class)
+				.returnResult()
+				.getResponseBody();
+		assertThat(spec).isNotNull();
+		return spec;
 	}
 
 	ProblemDetail expectRedirectProblem(String shortCode, HttpStatus expectedStatus) {
