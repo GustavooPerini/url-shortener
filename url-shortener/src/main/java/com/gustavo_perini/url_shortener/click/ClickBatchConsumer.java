@@ -30,7 +30,7 @@ public class ClickBatchConsumer {
 		for (String payload : payloads) {
 			try {
 				ClickEvent event = objectMapper.readValue(payload, ClickEvent.class);
-				if (event == null || event.shortCode() == null || event.clickedAt() == null) {
+				if (event == null || event.shortLinkId() <= 0 || event.shortCode() == null || event.clickedAt() == null) {
 					log.warn("Ignoring malformed Click event payload: missing required fields");
 					continue;
 				}

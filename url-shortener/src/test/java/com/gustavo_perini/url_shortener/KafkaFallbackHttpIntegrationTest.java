@@ -3,8 +3,8 @@ package com.gustavo_perini.url_shortener;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import com.gustavo_perini.url_shortener.web.ClickAnalyticsController.ClickStatsResponse;
 import java.time.Duration;
-import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -21,7 +21,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 @Testcontainers
 @ExtendWith(OutputCaptureExtension.class)
@@ -35,16 +34,15 @@ class KafkaFallbackHttpIntegrationTest {
 
 	@Container
 	@ServiceConnection
-	static PostgreSQLContainer postgres = new PostgreSQLContainer(DockerImageName.parse("postgres:17-alpine"));
+	static PostgreSQLContainer postgres = TestcontainersConfiguration.newPostgresContainer();
 
 	@Container
 	@ServiceConnection(name = "redis")
-	static GenericContainer<?> redis = new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
-			.withExposedPorts(6379);
+	static GenericContainer<?> redis = TestcontainersConfiguration.newRedisContainer();
 
 	@Container
 	@ServiceConnection
-	static KafkaContainer kafka = new KafkaContainer(DockerImageName.parse("apache/kafka-native:4.0.0"));
+	static KafkaContainer kafka = TestcontainersConfiguration.newKafkaContainer();
 
 	@LocalServerPort
 	private int port;
@@ -67,10 +65,7 @@ class KafkaFallbackHttpIntegrationTest {
 
 		// Verify normal Click ingestion before simulating Kafka outage.
 		client.expectRedirect(activeCode, activeDestination);
-		await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
-			Map<?, ?> stats = client.getClickStats(activeCode);
-			assertThat(((Number) stats.get("totalClicks")).longValue()).isEqualTo(1L);
-		});
+		client.awaitTotalClicks(activeCode, 1L);
 
 		kafka.stop();
 
@@ -86,9 +81,7 @@ class KafkaFallbackHttpIntegrationTest {
 		client.expectRedirect(newCode, newDestination);
 
 		// Stats endpoint continues serving previously persisted totals from PostgreSQL.
-		Map<?, ?> stats = client.getClickStats(activeCode);
-		assertThat(stats.get("shortCode")).isEqualTo(activeCode);
-		assertThat(((Number) stats.get("totalClicks")).longValue()).isEqualTo(1L);
+		assertThat(client.getClickStats(activeCode)).isEqualTo(new ClickStatsResponse(activeCode, 1L));
 
 		// Failed async publish is logged.
 		await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(output.getOut())

@@ -1,8 +1,8 @@
 package com.gustavo_perini.url_shortener;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 
+import com.gustavo_perini.url_shortener.web.ClickAnalyticsController.ClickStatsResponse;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -52,9 +52,8 @@ class ClickAnalyticsHttpIntegrationTest {
 		String destinationUrl = "https://example.com/tracked-article";
 		String shortCode = (String) client.createShortLink(destinationUrl, null, null).get("shortCode");
 
-		Map<?, ?> initialStats = client.getClickStats(shortCode);
-		assertThat(initialStats.get("shortCode")).isEqualTo(shortCode);
-		assertThat(((Number) initialStats.get("totalClicks")).longValue()).isEqualTo(0L);
+		ClickStatsResponse initialStats = client.getClickStats(shortCode);
+		assertThat(initialStats).isEqualTo(new ClickStatsResponse(shortCode, 0L));
 
 		clock.setInstant(firstClickAt);
 		client.expectRedirect(shortCode, destinationUrl, "https://news.ycombinator.com/", "Mozilla/5.0 TestAgent");
@@ -62,11 +61,7 @@ class ClickAnalyticsHttpIntegrationTest {
 		clock.setInstant(secondClickAt);
 		client.expectRedirect(shortCode, destinationUrl, null, "curl/8.7.1");
 
-		await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
-			Map<?, ?> stats = client.getClickStats(shortCode);
-			assertThat(stats.get("shortCode")).isEqualTo(shortCode);
-			assertThat(((Number) stats.get("totalClicks")).longValue()).isEqualTo(2L);
-		});
+		client.awaitTotalClicks(shortCode, 2L);
 
 		List<PersistedClick> persistedClicks = jdbcClient.sql("""
 				SELECT c.clicked_at, c.referrer, c.user_agent
@@ -106,10 +101,7 @@ class ClickAnalyticsHttpIntegrationTest {
 
 		// Record one active Click before expiration.
 		client.expectRedirect(shortCode, destinationUrl);
-		await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
-			Map<?, ?> stats = client.getClickStats(shortCode);
-			assertThat(((Number) stats.get("totalClicks")).longValue()).isEqualTo(1L);
-		});
+		client.awaitTotalClicks(shortCode, 1L);
 
 		// Metadata inspections must not record Clicks.
 		client.getLinkMetadata(shortCode);
@@ -120,26 +112,29 @@ class ClickAnalyticsHttpIntegrationTest {
 		client.expectRedirectProblem(shortCode, HttpStatus.GONE);
 		client.expectRedirectProblem(shortCode, HttpStatus.GONE);
 
-		// Send 404 Not Found requests.
-		client.expectRedirectProblem("UnknownClick404", HttpStatus.NOT_FOUND);
-		client.expectRedirectProblem("UnknownClick404", HttpStatus.NOT_FOUND);
+		// Send 404 Not Found requests for both an unclaimed code and an alias we will claim afterward.
+		client.expectRedirectProblem("StillUnknown404", HttpStatus.NOT_FOUND);
+		String claimedAfter404 = "claimed-after-404-clicks";
+		client.expectRedirectProblem(claimedAfter404, HttpStatus.NOT_FOUND);
+		client.expectRedirectProblem(claimedAfter404, HttpStatus.NOT_FOUND);
+
+		// Claim the previously 404'd alias without redirecting to it.
+		client.createShortLink("https://example.com/claimed-later", claimedAfter404, null);
 
 		// Redirect a sentinel link and wait for its Click to be ingested to drain the pipeline.
 		String sentinelDestination = "https://example.com/sentinel-drain";
 		String sentinelCode = (String) client.createShortLink(sentinelDestination, null, null).get("shortCode");
 		client.expectRedirect(sentinelCode, sentinelDestination);
-		await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
-			Map<?, ?> sentinelStats = client.getClickStats(sentinelCode);
-			assertThat(((Number) sentinelStats.get("totalClicks")).longValue()).isEqualTo(1L);
-		});
+		client.awaitTotalClicks(sentinelCode, 1L);
 
 		// Historical stats for the expired Short Link remain available and unchanged at 1.
-		Map<?, ?> expiredStats = client.getClickStats(shortCode);
-		assertThat(expiredStats.get("shortCode")).isEqualTo(shortCode);
-		assertThat(((Number) expiredStats.get("totalClicks")).longValue()).isEqualTo(1L);
+		assertThat(client.getClickStats(shortCode)).isEqualTo(new ClickStatsResponse(shortCode, 1L));
 
-		// Unknown Short Code still returns 404 on /stats.
-		assertStatsNotFound("UnknownClick404");
+		// Earlier 404s for the now-claimed alias must not have recorded any Clicks.
+		assertThat(client.getClickStats(claimedAfter404)).isEqualTo(new ClickStatsResponse(claimedAfter404, 0L));
+
+		// Unclaimed unknown Short Code still returns 404 on /stats.
+		assertStatsNotFound("StillUnknown404");
 	}
 
 	@Test
@@ -153,11 +148,7 @@ class ClickAnalyticsHttpIntegrationTest {
 			client.expectRedirect(customAlias, destinationUrl, "https://referrer.example/" + i, "BurstAgent/" + i);
 		}
 
-		await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
-			Map<?, ?> stats = client.getClickStats(customAlias);
-			assertThat(stats.get("shortCode")).isEqualTo(customAlias);
-			assertThat(((Number) stats.get("totalClicks")).longValue()).isEqualTo(redirectCount);
-		});
+		client.awaitTotalClicks(customAlias, redirectCount);
 	}
 
 	@Test

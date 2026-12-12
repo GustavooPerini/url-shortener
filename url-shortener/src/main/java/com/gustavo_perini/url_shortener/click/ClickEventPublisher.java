@@ -2,6 +2,9 @@ package com.gustavo_perini.url_shortener.click;
 
 import com.gustavo_perini.url_shortener.config.ClickAnalyticsProperties;
 import com.gustavo_perini.url_shortener.config.KafkaConfig;
+import com.gustavo_perini.url_shortener.shortlink.ShortLink;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import org.slf4j.Logger;
@@ -24,16 +27,21 @@ public class ClickEventPublisher {
 
 	private final Executor publishExecutor;
 
+	private final Clock clock;
+
 	public ClickEventPublisher(KafkaTemplate<String, String> kafkaTemplate, ObjectMapper objectMapper,
 			ClickAnalyticsProperties properties,
-			@Qualifier(KafkaConfig.CLICK_PUBLISH_EXECUTOR) Executor publishExecutor) {
+			@Qualifier(KafkaConfig.CLICK_PUBLISH_EXECUTOR) Executor publishExecutor,
+			Clock clock) {
 		this.kafkaTemplate = kafkaTemplate;
 		this.objectMapper = objectMapper;
 		this.properties = properties;
 		this.publishExecutor = publishExecutor;
+		this.clock = clock;
 	}
 
-	public void publish(ClickEvent event) {
+	public void publishRedirect(ShortLink shortLink, String referrer, String userAgent) {
+		ClickEvent event = ClickEvent.of(shortLink, Instant.now(clock), referrer, userAgent);
 		try {
 			publishExecutor.execute(() -> sendToKafka(event));
 		}

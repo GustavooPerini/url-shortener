@@ -1,8 +1,11 @@
 package com.gustavo_perini.url_shortener;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
+import com.gustavo_perini.url_shortener.web.ClickAnalyticsController.ClickStatsResponse;
 import java.net.http.HttpClient;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -68,60 +71,58 @@ final class ShortLinkHttpTestClient {
 	}
 
 	Map<?, ?> getLinkMetadata(String shortCode) {
-		Map<?, ?> body = restClient.get()
-				.uri("/api/v1/links/{shortCode}", shortCode)
+		return getJsonMap("/api/v1/links/{shortCode}", shortCode);
+	}
+
+	ClickStatsResponse getClickStats(String shortCode) {
+		ClickStatsResponse body = restClient.get()
+				.uri("/api/v1/links/{shortCode}/stats", shortCode)
 				.exchange()
 				.expectStatus().isOk()
 				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)
-				.expectBody(Map.class)
+				.expectBody(ClickStatsResponse.class)
 				.returnResult()
 				.getResponseBody();
 		assertThat(body).isNotNull();
 		return body;
 	}
 
-	Map<?, ?> getClickStats(String shortCode) {
-		Map<?, ?> body = restClient.get()
-				.uri("/api/v1/links/{shortCode}/stats", shortCode)
-				.exchange()
-				.expectStatus().isOk()
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)
-				.expectBody(Map.class)
-				.returnResult()
-				.getResponseBody();
-		assertThat(body).isNotNull();
-		return body;
+	void awaitTotalClicks(String shortCode, long expectedTotalClicks) {
+		await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+			ClickStatsResponse stats = getClickStats(shortCode);
+			assertThat(stats.shortCode()).isEqualTo(shortCode);
+			assertThat(stats.totalClicks()).isEqualTo(expectedTotalClicks);
+		});
 	}
 
 	ProblemDetail expectClickStatsProblem(String shortCode, HttpStatus expectedStatus) {
-		ProblemDetail problem = restClient.get()
-				.uri("/api/v1/links/{shortCode}/stats", shortCode)
-				.exchange()
-				.expectStatus().isEqualTo(expectedStatus.value())
-				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)
-				.expectBody(ProblemDetail.class)
-				.returnResult()
-				.getResponseBody();
-		assertThat(problem).isNotNull();
-		return problem;
+		return expectProblem(expectedStatus, "/api/v1/links/{shortCode}/stats", shortCode);
 	}
 
 	Map<?, ?> getOpenApiSpec() {
-		Map<?, ?> spec = restClient.get()
-				.uri("/v3/api-docs")
+		return getJsonMap("/v3/api-docs");
+	}
+
+	ProblemDetail expectRedirectProblem(String shortCode, HttpStatus expectedStatus) {
+		return expectProblem(expectedStatus, "/{shortCode}", shortCode);
+	}
+
+	private Map<?, ?> getJsonMap(String uriTemplate, Object... uriVariables) {
+		Map<?, ?> body = restClient.get()
+				.uri(uriTemplate, uriVariables)
 				.exchange()
 				.expectStatus().isOk()
 				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)
 				.expectBody(Map.class)
 				.returnResult()
 				.getResponseBody();
-		assertThat(spec).isNotNull();
-		return spec;
+		assertThat(body).isNotNull();
+		return body;
 	}
 
-	ProblemDetail expectRedirectProblem(String shortCode, HttpStatus expectedStatus) {
+	private ProblemDetail expectProblem(HttpStatus expectedStatus, String uriTemplate, Object... uriVariables) {
 		ProblemDetail problem = restClient.get()
-				.uri("/{shortCode}", shortCode)
+				.uri(uriTemplate, uriVariables)
 				.exchange()
 				.expectStatus().isEqualTo(expectedStatus.value())
 				.expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)

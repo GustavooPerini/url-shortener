@@ -11,23 +11,35 @@ import org.testcontainers.utility.DockerImageName;
 @TestConfiguration(proxyBeanMethods = false)
 class TestcontainersConfiguration {
 
+	static PostgreSQLContainer newPostgresContainer() {
+		return new PostgreSQLContainer(DockerImageName.parse("postgres:17-alpine"));
+	}
+
+	static GenericContainer<?> newRedisContainer() {
+		return new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
+				.withExposedPorts(6379);
+	}
+
+	static KafkaContainer newKafkaContainer() {
+		return new KafkaContainer(DockerImageName.parse("apache/kafka-native:4.0.0"));
+	}
+
 	@Bean
 	@ServiceConnection
 	PostgreSQLContainer postgresContainer() {
-		return new PostgreSQLContainer(DockerImageName.parse("postgres:17-alpine"));
+		return newPostgresContainer();
 	}
 
 	@Bean
 	@ServiceConnection(name = "redis")
 	GenericContainer<?> redisContainer() {
-		return new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
-				.withExposedPorts(6379);
+		return newRedisContainer();
 	}
 
 	@Bean
 	@ServiceConnection
 	KafkaContainer kafkaContainer() {
-		return new KafkaContainer(DockerImageName.parse("apache/kafka-native:4.0.0"));
+		return newKafkaContainer();
 	}
 
 }
